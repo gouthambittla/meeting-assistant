@@ -4,25 +4,43 @@ use crate::clock::Clock;
 use crate::error::AppResult;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Local, TimeZone, Timelike, Utc};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Sample calendar used when no Microsoft account is connected.
+///
+/// The sample times are anchored once, when the source is created, so every
+/// refresh returns the same start times: meetings count down, and a reminded
+/// meeting keeps its `reminded_at`. The anchor moves only when the local date
+/// changes, so an app left running overnight still shows "today".
 pub struct FakeCalendar {
     clock: Arc<dyn Clock>,
+    anchor: Mutex<DateTime<Utc>>,
+}
+
+fn to_minute(t: DateTime<Utc>) -> DateTime<Utc> {
+    t.with_second(0)
+        .and_then(|t| t.with_nanosecond(0))
+        .expect("valid truncation")
 }
 
 impl FakeCalendar {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
-        Self { clock }
+        let anchor = Mutex::new(to_minute(clock.now()));
+        Self { clock, anchor }
+    }
+
+    /// The anchor, moved to the current time if the local date has changed.
+    fn anchor(&self) -> DateTime<Utc> {
+        let now = self.clock.now();
+        let mut anchor = self.anchor.lock().unwrap_or_else(|p| p.into_inner());
+        if anchor.with_timezone(&Local).date_naive() != now.with_timezone(&Local).date_naive() {
+            *anchor = to_minute(now);
+        }
+        *anchor
     }
 
     fn build(&self) -> Vec<Meeting> {
-        let now = self
-            .clock
-            .now()
-            .with_second(0)
-            .and_then(|t| t.with_nanosecond(0))
-            .expect("valid truncation");
+        let now = self.anchor();
         let m = |id: &str,
                  title: &str,
                  start: DateTime<Utc>,
@@ -254,6 +272,41 @@ mod tests {
         assert_eq!(
             m.all_day_date,
             Some(now().with_timezone(&Local).date_naive())
+        );
+    }
+
+    #[tokio::test]
+    async fn times_stay_anchored_as_the_clock_moves() {
+        let clock = Arc::new(FixedClock::new(now()));
+        let c = FakeCalendar::new(clock.clone());
+        let before = all(&c).await;
+        clock.advance(Duration::minutes(5));
+        let after = all(&c).await;
+        assert_eq!(before, after);
+        let planning = after.iter().find(|m| m.id == "sample-planning").unwrap();
+        assert_eq!(planning.start, now() + Duration::minutes(10));
+    }
+
+    #[tokio::test]
+    async fn re_anchors_on_a_new_local_day() {
+        let clock = Arc::new(FixedClock::new(now()));
+        let c = FakeCalendar::new(clock.clone());
+        all(&c).await;
+        clock.advance(Duration::days(1));
+        let r = TimeRange {
+            start: now(),
+            end: now() + Duration::days(9),
+        };
+        let planning = c
+            .list_events(r)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == "sample-planning")
+            .unwrap();
+        assert_eq!(
+            planning.start,
+            now() + Duration::days(1) + Duration::minutes(10)
         );
     }
 

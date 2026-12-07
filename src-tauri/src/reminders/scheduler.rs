@@ -208,6 +208,73 @@ mod tests {
         assert_eq!(notifier.count(), 1);
     }
 
+    /// The app's refresh loop refreshes every five minutes while time passes.
+    /// A sample meeting must count down, fire once when it enters the lead
+    /// window, and never fire again on later refreshes.
+    #[tokio::test(start_paused = true)]
+    async fn sample_meeting_fires_once_as_the_clock_advances_across_refreshes() {
+        let clock = noon_clock();
+        let state = Arc::new(
+            AppState::in_memory(Arc::new(MemorySecretStore::default()), clock.clone()).unwrap(),
+        );
+        state
+            .save_settings(Settings {
+                reminder_minutes: 5,
+                ..Settings::default()
+            })
+            .unwrap();
+        let cal = state.calendar().unwrap();
+        cal.refresh().await;
+        let notifier = Arc::new(RecordingNotifier::default());
+        Scheduler::spawn(state.clone(), notifier.clone());
+        settle().await;
+        assert_eq!(notifier.count(), 0, "planning is 10 min away, lead is 5");
+
+        // 12:05: planning (12:10) enters the 5-minute window.
+        clock.advance(chrono::Duration::minutes(5));
+        cal.refresh().await;
+        tokio::time::sleep(MAX_WAIT + Duration::from_secs(1)).await;
+        assert_eq!(notifier.count(), 1);
+        assert_eq!(
+            notifier.shown.lock().unwrap()[0].meeting_id,
+            "sample-planning"
+        );
+        assert!(
+            notifier.shown.lock().unwrap()[0]
+                .body
+                .starts_with("In 5 min · ")
+        );
+
+        // Later refreshes do not move the meeting or clear `reminded_at`.
+        for _ in 0..3 {
+            clock.advance(chrono::Duration::minutes(5));
+            cal.refresh().await;
+            tokio::time::sleep(MAX_WAIT + Duration::from_secs(1)).await;
+        }
+        assert_eq!(notifier.count(), 1);
+    }
+
+    /// Regression: with the default lead, a sample-mode refresh five minutes
+    /// later must not re-arm and repeat the "In 10 min" reminder.
+    #[tokio::test(start_paused = true)]
+    async fn sample_refresh_after_reminder_does_not_repeat_it() {
+        let clock = noon_clock();
+        let state = Arc::new(
+            AppState::in_memory(Arc::new(MemorySecretStore::default()), clock.clone()).unwrap(),
+        );
+        let cal = state.calendar().unwrap();
+        cal.refresh().await;
+        let notifier = Arc::new(RecordingNotifier::default());
+        Scheduler::spawn(state.clone(), notifier.clone());
+        settle().await;
+        assert_eq!(notifier.count(), 1);
+
+        clock.advance(chrono::Duration::minutes(5));
+        cal.refresh().await;
+        tokio::time::sleep(MAX_WAIT + Duration::from_secs(1)).await;
+        assert_eq!(notifier.count(), 1);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn failed_show_does_not_repeat() {
         let clock = noon_clock();

@@ -332,6 +332,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sample_refresh_keeps_start_and_reminded_at_as_time_passes() {
+        let c = clock();
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        let s = CalendarService::new(
+            db.clone(),
+            c.clone(),
+            Arc::new(FakeCalendar::new(c.clone())),
+        );
+        s.refresh().await;
+        let start = MeetingsRepo(&db)
+            .get("sample-planning")
+            .unwrap()
+            .unwrap()
+            .meeting
+            .start;
+        MeetingsRepo(&db)
+            .mark_reminded("sample-planning", c.now())
+            .unwrap();
+        c.advance(REFRESH_INTERVAL);
+        s.refresh().await;
+        let after = MeetingsRepo(&db).get("sample-planning").unwrap().unwrap();
+        assert_eq!(after.meeting.start, start);
+        assert!(after.reminded_at.is_some());
+    }
+
+    #[tokio::test]
     async fn subscribe_bumps_after_refresh() {
         let s = service();
         let mut rx = s.subscribe();
