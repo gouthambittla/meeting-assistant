@@ -121,6 +121,18 @@ describe("Home", () => {
     );
   });
 
+  it("does not scroll again when meetings-updated arrives", async () => {
+    renderHome("/?meeting=sample-auth");
+    await waitFor(() =>
+      expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalled(),
+    );
+    vi.mocked(window.HTMLElement.prototype.scrollIntoView).mockClear();
+    await act(async () => {
+      await emit("meetings-updated", { ...view, fetchedAt: "2026-12-07T05:31:00Z" });
+    });
+    expect(window.HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();
+  });
+
   it("pending open meeting from a cold start opens that row", async () => {
     pending = "sample-auth";
     renderHome();

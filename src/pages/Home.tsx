@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { MeetingList } from "../components/MeetingList";
 import { NextUpCard } from "../components/NextUpCard";
@@ -22,6 +22,8 @@ export function Home({ timeZone = runtimeTimeZone() }: { timeZone?: string }) {
     params.get("meeting"),
   );
   const expandedId = params.get("meeting");
+  // Id waiting to be scrolled into view; cleared once the row has been scrolled to.
+  const scrollTarget = useRef<string | null>(params.get("meeting"));
 
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 30_000);
@@ -30,6 +32,7 @@ export function Home({ timeZone = runtimeTimeZone() }: { timeZone?: string }) {
 
   const open = useCallback(
     (id: string) => {
+      scrollTarget.current = id;
       setHighlightedId(id);
       setParams({ meeting: id });
     },
@@ -70,10 +73,12 @@ export function Home({ timeZone = runtimeTimeZone() }: { timeZone?: string }) {
   }, [open]);
 
   useEffect(() => {
-    if (!highlightedId || !view) return;
-    document.getElementById(`meeting-${highlightedId}`)?.scrollIntoView?.({
-      block: "center",
-    });
+    const id = scrollTarget.current;
+    if (!id || !view) return;
+    const el = document.getElementById(`meeting-${id}`);
+    if (!el) return;
+    scrollTarget.current = null;
+    el.scrollIntoView?.({ block: "center" });
   }, [highlightedId, view]);
 
   const toggle = useCallback(
