@@ -9,6 +9,7 @@ import { NOW, sampleView } from "../test/fixtures";
 import { ThemeProvider } from "../theme/ThemeProvider";
 import { CommandBar } from "./CommandBar";
 
+const failing: Record<string, unknown> = {};
 const calls: Array<{ cmd: string; args: unknown }> = [];
 
 function Where() {
@@ -35,6 +36,7 @@ const settings = { theme: "dark" };
 
 beforeEach(() => {
   calls.length = 0;
+  for (const k of Object.keys(failing)) delete failing[k];
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   window.matchMedia = ((q: string) => ({
@@ -45,6 +47,7 @@ beforeEach(() => {
   })) as unknown as typeof window.matchMedia;
   const rec = (cmd: string, v: unknown) => (args: unknown) => {
     calls.push({ cmd, args });
+    if (failing[cmd]) throw failing[cmd];
     return v;
   };
   mockIpc(
@@ -130,6 +133,28 @@ describe("CommandBar", () => {
     await waitFor(() =>
       expect(calls.some((c) => c.cmd === "refresh_calendar")).toBe(true),
     );
+  });
+
+  it("join failure shows error and keeps bar open", async () => {
+    const user = userEvent.setup();
+    failing.join_meeting = { kind: "join", message: "No Teams link" };
+    render(<Harness />);
+    await user.click(await screen.findByText("Join next meeting"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No Teams link");
+    expect(
+      screen.getByRole("dialog", { name: "Command bar" }),
+    ).toBeInTheDocument();
+  });
+
+  it("refresh failure shows error", async () => {
+    const user = userEvent.setup();
+    failing.refresh_calendar = { kind: "calendar", message: "Graph is down" };
+    render(<Harness />);
+    await user.click(await screen.findByText("Refresh calendar"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Graph is down");
+    expect(
+      screen.getByRole("dialog", { name: "Command bar" }),
+    ).toBeInTheDocument();
   });
 
   it("escape closes and restores focus", async () => {

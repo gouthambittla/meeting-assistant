@@ -1,5 +1,5 @@
 import { Command } from "cmdk";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { commands, useMeetings } from "../lib/ipc";
 import type { CachedMeeting } from "../lib/ipc";
@@ -84,6 +84,20 @@ function Body({ close }: { close(): void }) {
     return { meetings: list.filter((m) => !m.isCancelled), nextUp: g.nextUp };
   }, [view, tz]);
 
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  /** Async actions return an error message or null: close on success, else show it. */
+  const runAsync = (fn: () => Promise<string | null>) => async () => {
+    setActionError(null);
+    try {
+      const message = await fn();
+      if (message === null) close();
+      else setActionError(message);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const run = (fn: () => unknown) => () => {
     close();
     void fn();
@@ -97,6 +111,11 @@ function Body({ close }: { close(): void }) {
         placeholder="Search meetings or type a command"
         autoFocus
       />
+      {actionError && (
+        <div role="alert" className="cmdk-error">
+          {actionError}
+        </div>
+      )}
       {/* Rendered once data settles so the first item is the initial selection. */}
       {!loading && (
         <Command.List>
@@ -133,12 +152,20 @@ function Body({ close }: { close(): void }) {
             {joinable && (
               <Command.Item
                 value="Join next meeting"
-                onSelect={run(() => commands.joinMeeting(joinable.id))}
+                onSelect={runAsync(async () => {
+                  const r = await commands.joinMeeting(joinable.id);
+                  return r.status === "error" ? r.error.message : null;
+                })}
               >
                 Join next meeting
               </Command.Item>
             )}
-            <Command.Item value="Refresh calendar" onSelect={run(refresh)}>
+            <Command.Item
+              value="Refresh calendar"
+              onSelect={runAsync(
+                async () => (await refresh())?.message ?? null,
+              )}
+            >
               Refresh calendar
             </Command.Item>
             <Command.Item

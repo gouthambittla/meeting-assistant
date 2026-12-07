@@ -48,16 +48,21 @@ export function useMeetings() {
     };
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<AppError | null> => {
     setRefreshing(true);
     try {
       const r = await commands.refreshCalendar();
       if (r.status === "ok") {
         setView(r.data);
         setError(null);
-      } else setError(r.error);
+        return null;
+      }
+      setError(r.error);
+      return r.error;
     } catch (e) {
-      setError(toAppError(e));
+      const err = toAppError(e);
+      setError(err);
+      return err;
     } finally {
       setRefreshing(false);
     }
