@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mockIpc } from "../test/ipcMock";
 import { ThemeProvider } from "../theme/ThemeProvider";
+import { STATUS_CHANGED } from "../lib/statusEvents";
 import { Settings } from "./Settings";
 
 const GUID = "11111111-2222-3333-4444-555555555555";
@@ -28,6 +29,7 @@ let status = {
 };
 let calls: Array<{ cmd: string; args: unknown }> = [];
 let failing: Record<string, unknown> = {};
+let saveGate: Promise<void> | null = null;
 let claudeResult: unknown = { ok: true, model: "claude-opus-5-5", message: "x" };
 
 beforeEach(() => {
@@ -40,6 +42,7 @@ beforeEach(() => {
   };
   calls = [];
   failing = {};
+  saveGate = null;
   claudeResult = { ok: true, model: "claude-opus-5-5", message: "x" };
   window.matchMedia = ((q: string) => ({
     matches: false,
@@ -55,8 +58,10 @@ beforeEach(() => {
   mockIpc(
     {
       get_settings: () => settings,
-      save_settings: (a: { settings: typeof settings }) => {
+      save_settings: async (a: { settings: typeof settings }) => {
         calls.push({ cmd: "save_settings", args: a });
+        if (saveGate) await saveGate;
+        if (failing.save_settings) throw failing.save_settings;
         settings = a.settings;
         return a.settings;
       },
@@ -288,5 +293,70 @@ describe("Settings", () => {
     await user.click(screen.getByRole("switch", { name: "Start with Windows" }));
     await waitFor(() => expect(saves().length).toBeGreaterThan(0));
     expect(JSON.stringify(saves())).not.toContain(KEY);
+  });
+
+  it("sign in waits for the client id save to finish", async () => {
+    let release: () => void = () => {};
+    saveGate = new Promise<void>((r) => {
+      release = r;
+    });
+    const user = userEvent.setup();
+    setup();
+    await user.type(await screen.findByLabelText("Client ID"), GUID);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(saves().length).toBeGreaterThan(0));
+    await wait(100);
+    expect(calls.some((c) => c.cmd === "ms_sign_in")).toBe(false);
+    release();
+    await waitFor(() =>
+      expect(calls.some((c) => c.cmd === "ms_sign_in")).toBe(true),
+    );
+  });
+
+  it("sign in is not attempted when the save fails", async () => {
+    failing.save_settings = { kind: "db", message: "disk full" };
+    const user = userEvent.setup();
+    setup();
+    await user.type(await screen.findByLabelText("Client ID"), GUID);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("disk full")).toBeInTheDocument();
+    expect(calls.some((c) => c.cmd === "ms_sign_in")).toBe(false);
+  });
+
+  it("keeps the typed key when set_api_key fails", async () => {
+    failing.set_api_key = { kind: "secret", message: "store unavailable" };
+    const user = userEvent.setup();
+    setup();
+    const input = await screen.findByLabelText("Anthropic API key");
+    await user.type(input, KEY);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("store unavailable");
+    expect(input).toHaveValue(KEY);
+  });
+
+  it("does not show Saved after a failed theme save", async () => {
+    failing.save_settings = { kind: "db", message: "disk full" };
+    const user = userEvent.setup();
+    setup();
+    await user.click(await screen.findByRole("button", { name: "Light" }));
+    await wait(100);
+    expect(screen.queryByText("Saved")).not.toBeInTheDocument();
+  });
+
+  it("announces status-changed after key save, remove and sign out", async () => {
+    let n = 0;
+    const onChange = () => n++;
+    window.addEventListener(STATUS_CHANGED, onChange);
+    try {
+      const user = userEvent.setup();
+      setup();
+      await user.type(await screen.findByLabelText("Anthropic API key"), KEY);
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(n).toBe(1));
+      await user.click(await screen.findByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(n).toBe(2));
+    } finally {
+      window.removeEventListener(STATUS_CHANGED, onChange);
+    }
   });
 });

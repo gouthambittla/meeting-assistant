@@ -6,6 +6,7 @@ import type {
   Settings as SettingsData,
   ThemePref,
 } from "../lib/ipc";
+import { STATUS_CHANGED } from "../lib/statusEvents";
 import { useTheme } from "../theme/ThemeProvider";
 import "./settings.css";
 
@@ -71,6 +72,7 @@ export function Settings() {
 
   const refreshStatus = useCallback(async () => {
     setStatus(await commands.getStatus());
+    window.dispatchEvent(new Event(STATUS_CHANGED));
   }, []);
 
   useEffect(() => {
@@ -93,8 +95,8 @@ export function Settings() {
   }, []);
 
   /** Saves the full current settings with `patch` applied. The theme always comes from the theme provider. */
-  const persist = useCallback(async (patch: Partial<SettingsData>) => {
-    if (!current.current) return;
+  const persist = useCallback(async (patch: Partial<SettingsData>): Promise<boolean> => {
+    if (!current.current) return true;
     const next = { ...current.current, ...patch, theme: themeRef.current };
     current.current = next;
     setSettings(next);
@@ -102,24 +104,27 @@ export function Settings() {
     if (r.status === "ok") {
       setSaveError(null);
       setSaved(true);
-    } else {
-      setSaved(false);
-      setSaveError(describeError(r.error));
+      return true;
     }
+    setSaved(false);
+    setSaveError(describeError(r.error));
+    return false;
   }, []);
 
-  const flush = useCallback(() => {
+  /** Saves any queued edit now; resolves false if that save failed. */
+  const flush = useCallback(async (): Promise<boolean> => {
     window.clearTimeout(timer.current);
     const patch = pending.current;
     pending.current = {};
-    if (Object.keys(patch).length > 0) void persist(patch);
+    if (Object.keys(patch).length === 0) return true;
+    return persist(patch);
   }, [persist]);
 
   const later = useCallback(
     (patch: Partial<SettingsData>) => {
       pending.current = { ...pending.current, ...patch };
       window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(flush, DEBOUNCE_MS);
+      timer.current = window.setTimeout(() => void flush(), DEBOUNCE_MS);
     },
     [flush],
   );
@@ -130,7 +135,12 @@ export function Settings() {
   }, []);
 
   // Do not lose an edit made just before leaving the page.
-  useEffect(() => flush, [flush]);
+  useEffect(
+    () => () => {
+      void flush();
+    },
+    [flush],
+  );
 
   if (!settings || !status) {
     return (
@@ -147,8 +157,8 @@ export function Settings() {
       return;
     }
     const r = await commands.setApiKey(key);
-    setKeyInput("");
     if (r.status === "ok") {
+      setKeyInput("");
       setKeyError(null);
       setReplacing(false);
       setClaudeMsg(null);
@@ -214,8 +224,8 @@ export function Settings() {
   };
 
   const signIn = async () => {
-    flush();
     setMsActionError(null);
+    if (!(await flush())) return;
     const r = await commands.msSignIn();
     if (r.status !== "ok") setMsActionError(describeError(r.error));
     await refreshStatus();
@@ -423,7 +433,10 @@ export function Settings() {
                 type="button"
                 aria-pressed={pref === value}
                 onClick={() => {
-                  void setPref(value).then(() => setSaved(true));
+                  void setPref(value).then((ok) => {
+                    setSaved(ok);
+                    if (!ok) setSaveError("Could not save theme");
+                  });
                 }}
               >
                 {label}

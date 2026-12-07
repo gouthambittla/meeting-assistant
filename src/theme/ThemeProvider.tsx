@@ -14,7 +14,8 @@ type Resolved = "dark" | "light";
 interface ThemeContextValue {
   pref: ThemePref;
   resolved: Resolved;
-  setPref(p: ThemePref): Promise<void>;
+  /** Resolves true when the preference was saved. */
+  setPref(p: ThemePref): Promise<boolean>;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -62,9 +63,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setPref = useCallback(async (p: ThemePref) => {
     const current = await commands.getSettings();
-    if (current.status !== "ok") return;
+    if (current.status !== "ok") return false;
     const saved = await commands.saveSettings({ ...current.data, theme: p });
-    if (saved.status === "ok") setSettings(saved.data);
+    if (saved.status !== "ok") return false;
+    setSettings(saved.data);
+    return true;
   }, []);
 
   const value = useMemo(
