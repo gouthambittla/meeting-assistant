@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { commands, events, type Settings, type ThemePref } from "../lib/ipc";
+import { safe } from "../lib/ipc/useMeetings";
 
 type Resolved = "dark" | "light";
 
@@ -44,12 +45,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     void events.settingsChanged
       .listen((e) => setSettings(e.payload))
       .then((u) => {
-        if (cancelled) u();
+        if (cancelled) safe(u);
         else unlisten = u;
       });
     return () => {
       cancelled = true;
-      unlisten?.();
+      if (unlisten) safe(unlisten);
     };
   }, []);
 

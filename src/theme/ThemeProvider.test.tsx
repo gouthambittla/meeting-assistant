@@ -88,8 +88,11 @@ describe("ThemeProvider", () => {
   it("override wins", async () => {
     mockSettings("light");
     render(<ThemeProvider><Probe /></ThemeProvider>);
-    await waitFor(() => expect(screen.getByTestId("pref")).toHaveTextContent("light"));
-    expect(theme()).toBe("light");
+    // The attribute is set in a separate effect: wait for both together.
+    await waitFor(() => {
+      expect(screen.getByTestId("pref")).toHaveTextContent("light");
+      expect(theme()).toBe("light");
+    });
   });
 
   it("follows system change", async () => {
@@ -108,8 +111,10 @@ describe("ThemeProvider", () => {
     render(<ThemeProvider><Probe /></ThemeProvider>);
     await waitFor(() => expect(screen.getByTestId("pref")).toHaveTextContent("system"));
     await act(async () => screen.getByText("light").click());
-    await waitFor(() => expect(saved).toEqual([{ ...base, theme: "light" }]));
-    expect(theme()).toBe("light");
+    await waitFor(() => {
+      expect(saved).toEqual([{ ...base, theme: "light" }]);
+      expect(theme()).toBe("light");
+    });
   });
 });
 
