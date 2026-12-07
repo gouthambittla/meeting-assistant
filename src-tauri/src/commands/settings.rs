@@ -34,6 +34,10 @@ pub fn save_settings(
     let saved = save_settings_impl(&state, settings)?;
     // A failed emit must not fail a save that already succeeded.
     let _ = SettingsChanged(saved.clone()).emit(&app);
+    // Changing the Microsoft app signs out and swaps the calendar source.
+    if let Ok(view) = state.calendar().and_then(|c| c.view()) {
+        let _ = super::calendar::MeetingsUpdated(view).emit(&app);
+    }
     Ok(saved)
 }
 

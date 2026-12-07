@@ -142,7 +142,9 @@ impl CalendarSource for GraphCalendar {
         let mut next = Some(first);
         let mut out = Vec::new();
         for _ in 0..MAX_PAGES {
-            let Some(url) = next.take() else { break };
+            let Some(url) = next.take() else {
+                return Ok(out);
+            };
             let page = self.get(url).await?;
             if let Some(items) = page.get("value").and_then(Value::as_array) {
                 out.extend(items.iter().filter_map(map_event));
@@ -158,6 +160,11 @@ impl CalendarSource for GraphCalendar {
                 }
                 next = Some(link);
             }
+        }
+        if next.is_some() {
+            return Err(AppError::Calendar(
+                "Microsoft Graph returned too many pages of events".into(),
+            ));
         }
         Ok(out)
     }
@@ -383,5 +390,19 @@ mod tests {
             graph(&server).user_first_name().await.unwrap().as_deref(),
             Some("Dana")
         );
+    }
+
+    #[tokio::test]
+    async fn too_many_pages_is_an_error_not_partial_data() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/calendarView"))
+            .respond_with(json(page1(&server)))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            graph(&server).list_events(range()).await,
+            Err(AppError::Calendar(_))
+        ));
     }
 }

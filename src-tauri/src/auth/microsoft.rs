@@ -6,6 +6,7 @@ use crate::secrets::{SecretKey, SecretStore};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use url::Url;
 
@@ -88,6 +89,9 @@ pub struct MsAuth {
     clock: Arc<dyn Clock>,
     /// The access token lives in memory only.
     cached: Mutex<Option<TokenSet>>,
+    /// Bumped by `sign_out`. A token request that started under an older
+    /// generation must not store its result.
+    generation: AtomicU64,
     /// Serializes refreshes so concurrent callers share one token request.
     refresh_lock: tokio::sync::Mutex<()>,
 }
@@ -115,6 +119,7 @@ impl MsAuth {
             http,
             clock,
             cached: Mutex::new(None),
+            generation: AtomicU64::new(0),
             refresh_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -148,6 +153,7 @@ impl MsAuth {
         if let Some(t) = self.fresh_cached()? {
             return Ok(t);
         }
+        let generation = self.generation.load(Ordering::SeqCst);
         let refresh = self
             .secrets
             .get(SecretKey::MsRefreshToken)?
@@ -161,11 +167,14 @@ impl MsAuth {
         match self.token_request(&form).await {
             Ok(ts) => {
                 let access = ts.access_token.clone();
-                self.store(ts)?;
+                self.store(ts, generation)?;
                 Ok(access)
             }
             Err(TokenFailure::InvalidGrant(_)) => {
-                self.sign_out()?;
+                // Only drop the token if nobody signed out or in meanwhile.
+                if self.generation.load(Ordering::SeqCst) == generation {
+                    self.sign_out()?;
+                }
                 Err(AppError::AuthRequired)
             }
             // Offline, throttled or a server error: keep the refresh token.
@@ -175,7 +184,9 @@ impl MsAuth {
 
     /// Forgets the session: deletes the refresh token and the cached access token.
     pub fn sign_out(&self) -> AppResult<()> {
-        *self.cached.lock().map_err(|_| lock_err())? = None;
+        let mut cached = self.cached.lock().map_err(|_| lock_err())?;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *cached = None;
         self.secrets.delete(SecretKey::MsRefreshToken)
     }
 
@@ -207,16 +218,23 @@ impl MsAuth {
             .map(|t| t.access_token.clone()))
     }
 
-    /// Caches the access token and persists a rotated refresh token.
-    fn store(&self, ts: TokenSet) -> AppResult<()> {
+    /// Caches the access token and persists a rotated refresh token, unless
+    /// the session was signed out since `generation` was read.
+    fn store(&self, ts: TokenSet, generation: u64) -> AppResult<()> {
+        // Same lock as `sign_out`, so the check and the write are atomic.
+        let mut cached = self.cached.lock().map_err(|_| lock_err())?;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return Err(AppError::AuthRequired);
+        }
         if let Some(r) = &ts.refresh_token {
             self.secrets.set(SecretKey::MsRefreshToken, r)?;
         }
-        *self.cached.lock().map_err(|_| lock_err())? = Some(ts);
+        *cached = Some(ts);
         Ok(())
     }
 
     async fn exchange_code(&self, code: &str, redirect_uri: &str, verifier: &str) -> AppResult<()> {
+        let generation = self.generation.load(Ordering::SeqCst);
         let form = [
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -234,7 +252,7 @@ impl MsAuth {
                 "Microsoft did not return a refresh token".into(),
             ));
         }
-        self.store(ts)
+        self.store(ts, generation)
     }
 
     async fn token_request(&self, form: &[(&str, &str)]) -> Result<TokenSet, TokenFailure> {
@@ -254,7 +272,7 @@ impl MsAuth {
             return Ok(TokenSet {
                 access_token: body.access_token,
                 refresh_token: body.refresh_token,
-                expires_at: self.clock.now() + Duration::seconds(body.expires_in),
+                expires_at: self.clock.now() + Duration::seconds(body.expires_in.clamp(0, 86_400)),
             });
         }
         let err: Option<TokenError> = resp.json().await.ok();
@@ -484,5 +502,43 @@ mod tests {
         auth.sign_out().unwrap();
         assert_eq!(secrets.get(SecretKey::MsRefreshToken).unwrap(), None);
         assert_eq!(auth.access_token().await, Err(AppError::AuthRequired));
+    }
+
+    #[tokio::test]
+    async fn sign_out_during_inflight_refresh_does_not_resurrect_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(TOKEN_PATH))
+            .respond_with(json(TOKEN_REFRESH, 200).set_delay(std::time::Duration::from_millis(600)))
+            .mount(&server)
+            .await;
+        let (auth, secrets, _) = make(&server.uri());
+        let auth = Arc::new(auth);
+        secrets
+            .set(SecretKey::MsRefreshToken, "fake-refresh-token-1")
+            .unwrap();
+        let a = auth.clone();
+        let inflight = tokio::spawn(async move { a.access_token().await });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        auth.sign_out().unwrap();
+        assert_eq!(inflight.await.unwrap(), Err(AppError::AuthRequired));
+        assert_eq!(secrets.get(SecretKey::MsRefreshToken).unwrap(), None);
+        assert_eq!(auth.access_token().await, Err(AppError::AuthRequired));
+    }
+
+    #[tokio::test]
+    async fn hostile_expires_in_is_clamped_not_a_panic() {
+        let server = MockServer::start().await;
+        let body = TOKEN.replace("\"expires_in\":3600", "\"expires_in\":9223372036854775807");
+        Mock::given(method("POST"))
+            .and(path(TOKEN_PATH))
+            .respond_with(json(&body, 200))
+            .mount(&server)
+            .await;
+        let (auth, _, _) = make(&server.uri());
+        auth.exchange_code("c", "http://localhost:1", "v")
+            .await
+            .unwrap();
+        assert_eq!(auth.access_token().await.unwrap(), "fake-access-token-1");
     }
 }

@@ -53,7 +53,7 @@ fn new_http() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
-        .unwrap_or_default()
+        .expect("building the HTTP client with a timeout cannot fail")
 }
 
 fn poisoned() -> AppError {
@@ -209,8 +209,21 @@ impl AppState {
     pub fn save_settings(&self, new: Settings) -> AppResult<Settings> {
         new.validate()?;
         let db = self.db()?;
+        let old = self.settings.read().map_err(|_| poisoned())?.clone();
         SettingsRepo(&db).save(&new)?;
         *self.settings.write().map_err(|_| poisoned())? = new.clone();
+        // The live `MsAuth` and Graph source hold the old client ID and tenant;
+        // a session for the old app registration is no longer valid.
+        if old.ms_client_id != new.ms_client_id || old.ms_tenant != new.ms_tenant {
+            let signed_in = matches!(self.secrets.get(SecretKey::MsRefreshToken), Ok(Some(_)));
+            let on_graph = self
+                .calendar()
+                .and_then(|c| c.view())
+                .is_ok_and(|v| v.source == crate::calendar::SourceKind::Microsoft);
+            if signed_in || on_graph {
+                self.ms_sign_out()?;
+            }
+        }
         Ok(new)
     }
 
@@ -270,10 +283,12 @@ impl AppState {
     /// clearing the cached Microsoft meetings.
     pub fn ms_sign_out(&self) -> AppResult<MeetingsView> {
         let calendar = self.calendar()?;
-        self.secrets.delete(SecretKey::MsRefreshToken)?;
+        // Revoke the live session first so an in-flight refresh cannot write a
+        // token back after the delete.
         if let Some(auth) = self.ms_auth.write().map_err(|_| poisoned())?.take() {
             auth.sign_out()?;
         }
+        self.secrets.delete(SecretKey::MsRefreshToken)?;
         calendar.set_source(Arc::new(FakeCalendar::new(self.clock.clone())))?;
         calendar.view()
     }
@@ -516,5 +531,53 @@ mod tests {
             .list(SourceKind::Microsoft, st.calendar().unwrap().window())
             .unwrap();
         assert!(ms.is_empty());
+    }
+
+    #[test]
+    fn changing_client_id_or_tenant_signs_out() {
+        const A: &str = "00000000-0000-0000-0000-000000000000";
+        const B: &str = "11111111-1111-1111-1111-111111111111";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        prepare(&path, &secrets, Some(A), true);
+        let (st, kind) = open_kind(&path, &secrets);
+        assert_eq!(kind, SourceKind::Microsoft);
+
+        // Unrelated change keeps the session.
+        let same = Settings {
+            ms_client_id: Some(A.into()),
+            reminder_minutes: 20,
+            ..Settings::default()
+        };
+        st.save_settings(same.clone()).unwrap();
+        assert_eq!(
+            st.calendar().unwrap().view().unwrap().source,
+            SourceKind::Microsoft
+        );
+        assert!(secrets.get(SecretKey::MsRefreshToken).unwrap().is_some());
+
+        // Tenant change signs out.
+        st.save_settings(Settings {
+            ms_tenant: "contoso.com".into(),
+            ..same.clone()
+        })
+        .unwrap();
+        assert_eq!(
+            st.calendar().unwrap().view().unwrap().source,
+            SourceKind::Sample
+        );
+        assert_eq!(secrets.get(SecretKey::MsRefreshToken).unwrap(), None);
+
+        // Client ID change signs out too.
+        secrets
+            .set(SecretKey::MsRefreshToken, "fake-refresh-token-1")
+            .unwrap();
+        st.save_settings(Settings {
+            ms_client_id: Some(B.into()),
+            ..same
+        })
+        .unwrap();
+        assert_eq!(secrets.get(SecretKey::MsRefreshToken).unwrap(), None);
     }
 }
