@@ -94,6 +94,9 @@ impl AppState {
 
     /// Deletes the database, creates a fresh one and unlocks the app.
     pub fn reset(&self) -> AppResult<()> {
+        if !self.is_locked() {
+            return Err(AppError::InvalidInput("Local data is not locked".into()));
+        }
         let path = self
             .db_path
             .as_ref()
@@ -117,6 +120,17 @@ mod tests {
     use super::*;
     use crate::clock::SystemClock;
     use crate::secrets::{MemorySecretStore, SecretKey};
+
+    #[test]
+    fn reset_rejected_when_unlocked() {
+        let state = AppState::in_memory(
+            Arc::new(MemorySecretStore::default()),
+            Arc::new(SystemClock),
+        )
+        .unwrap();
+        assert!(matches!(state.reset(), Err(AppError::InvalidInput(_))));
+        assert!(!state.is_locked());
+    }
 
     #[test]
     fn missing_key_starts_locked_and_reset_unlocks() {

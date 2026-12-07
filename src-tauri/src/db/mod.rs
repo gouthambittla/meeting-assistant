@@ -7,12 +7,31 @@ use crate::secrets::{SecretKey, SecretStore};
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Mutex, MutexGuard, Once};
 
 const TEST_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn migrations() -> Migrations<'static> {
     Migrations::new(vec![M::up(include_str!("../../migrations/0001_init.sql"))])
+}
+
+/// SQLite marks itself initialized before SQLCipher's extra init hook has
+/// finished, so a second thread can return early from `sqlite3_initialize` and
+/// then fail `PRAGMA key` with "sqlcipher not initialized". Initialize once,
+/// under a lock, before any connection is opened.
+fn ensure_sqlite_init() -> AppResult<()> {
+    static INIT: Once = Once::new();
+    static RC: AtomicI32 = AtomicI32::new(0);
+    INIT.call_once(|| {
+        // SAFETY: sqlite3_initialize takes no arguments and is safe to call at any time.
+        let rc = unsafe { rusqlite::ffi::sqlite3_initialize() };
+        RC.store(rc, Ordering::SeqCst);
+    });
+    match RC.load(Ordering::SeqCst) {
+        0 => Ok(()),
+        rc => Err(AppError::Db(format!("SQLite initialization failed ({rc})"))),
+    }
 }
 
 fn db_err(e: impl std::fmt::Display) -> AppError {
@@ -43,6 +62,7 @@ impl Db {
     }
 
     pub fn open_in_memory() -> AppResult<Db> {
+        ensure_sqlite_init()?;
         let conn = Connection::open_in_memory().map_err(db_err)?;
         Self::init(conn, TEST_KEY)
     }
@@ -68,6 +88,7 @@ impl Db {
     }
 
     fn open_with_key(path: &Path, key: &str) -> AppResult<Db> {
+        ensure_sqlite_init()?;
         let conn = Connection::open(path).map_err(db_err)?;
         Self::init(conn, key)
     }
@@ -107,6 +128,16 @@ mod tests {
     fn user_version(db: &Db) -> i64 {
         db.with_conn(|c| c.query_row("PRAGMA user_version", [], |r| r.get(0)))
             .unwrap()
+    }
+
+    #[test]
+    fn parallel_in_memory_opens_all_succeed() {
+        let handles: Vec<_> = (0..16)
+            .map(|_| std::thread::spawn(|| Db::open_in_memory().is_ok()))
+            .collect();
+        for h in handles {
+            assert!(h.join().unwrap());
+        }
     }
 
     #[test]
