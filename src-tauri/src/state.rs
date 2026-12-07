@@ -1,3 +1,4 @@
+use crate::ai::{AiProvider, ClaudeProvider};
 use crate::auth::{MsAuth, MsAuthConfig};
 use crate::calendar::graph::GraphCalendar;
 use crate::calendar::{CalendarService, CalendarSource, MeetingsView, fake::FakeCalendar};
@@ -31,6 +32,9 @@ pub struct AppState {
     http: reqwest::Client,
     endpoints: MsEndpoints,
     ms_auth: RwLock<Option<Arc<MsAuth>>>,
+    ai: Arc<dyn AiProvider>,
+    /// Shared with `ai`; follows `Settings.claude_model`.
+    claude_model: Arc<RwLock<String>>,
 }
 
 /// Microsoft endpoints; injectable so tests can point them at a mock server.
@@ -54,6 +58,24 @@ fn new_http() -> reqwest::Client {
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .expect("building the HTTP client with a timeout cannot fail")
+}
+
+fn new_ai(
+    secrets: &Arc<dyn SecretStore>,
+    http: &reqwest::Client,
+    model: &Arc<RwLock<String>>,
+) -> Arc<dyn AiProvider> {
+    Arc::new(ClaudeProvider::new(
+        secrets.clone(),
+        http.clone(),
+        ClaudeProvider::default_base_url(),
+        model.clone(),
+    ))
+}
+
+fn set_model(lock: &RwLock<String>, model: &str) -> AppResult<()> {
+    *lock.write().map_err(|_| poisoned())? = model.to_string();
+    Ok(())
 }
 
 fn poisoned() -> AppError {
@@ -137,6 +159,8 @@ impl AppState {
             }
             None => (None, None),
         };
+        let claude_model = Arc::new(RwLock::new(settings.claude_model.clone()));
+        let ai = new_ai(&secrets, &http, &claude_model);
         Ok(AppState {
             db: RwLock::new(db),
             db_path: Some(db_path),
@@ -147,6 +171,8 @@ impl AppState {
             http,
             endpoints,
             ms_auth: RwLock::new(auth),
+            ai,
+            claude_model,
         })
     }
 
@@ -158,6 +184,8 @@ impl AppState {
         let http = new_http();
         let endpoints = MsEndpoints::default();
         let (calendar, auth) = new_calendar(&db, &clock, &settings, &secrets, &http, &endpoints);
+        let claude_model = Arc::new(RwLock::new(settings.claude_model.clone()));
+        let ai = new_ai(&secrets, &http, &claude_model);
         Ok(AppState {
             db: RwLock::new(Some(db)),
             db_path: None,
@@ -168,6 +196,8 @@ impl AppState {
             http,
             endpoints,
             ms_auth: RwLock::new(auth),
+            ai,
+            claude_model,
         })
     }
 
@@ -176,6 +206,11 @@ impl AppState {
     fn with_ms_endpoints(mut self, authority: Url, graph: Url) -> Self {
         self.endpoints = MsEndpoints { authority, graph };
         self
+    }
+
+    /// The AI provider every model call goes through.
+    pub fn ai(&self) -> Arc<dyn AiProvider> {
+        self.ai.clone()
     }
 
     pub fn is_locked(&self) -> bool {
@@ -212,6 +247,7 @@ impl AppState {
         let old = self.settings.read().map_err(|_| poisoned())?.clone();
         SettingsRepo(&db).save(&new)?;
         *self.settings.write().map_err(|_| poisoned())? = new.clone();
+        set_model(&self.claude_model, &new.claude_model)?;
         // The live `MsAuth` and Graph source hold the old client ID and tenant;
         // a session for the old app registration is no longer valid.
         if old.ms_client_id != new.ms_client_id || old.ms_tenant != new.ms_tenant {
@@ -249,6 +285,7 @@ impl AppState {
             &self.http,
             &self.endpoints,
         );
+        set_model(&self.claude_model, &settings.claude_model)?;
         *self.settings.write().map_err(|_| poisoned())? = settings;
         *self.calendar.write().map_err(|_| poisoned())? = Some(calendar);
         *self.ms_auth.write().map_err(|_| poisoned())? = auth;
@@ -531,6 +568,47 @@ mod tests {
             .list(SourceKind::Microsoft, st.calendar().unwrap().window())
             .unwrap();
         assert!(ms.is_empty());
+    }
+
+    fn model_of(st: &AppState) -> String {
+        st.claude_model.read().unwrap().clone()
+    }
+
+    #[test]
+    fn claude_model_follows_settings() {
+        let st = AppState::in_memory(Arc::new(MemorySecretStore::default()), noon_clock()).unwrap();
+        assert_eq!(model_of(&st), "claude-opus-5-5");
+        st.save_settings(Settings {
+            claude_model: "claude-test-2".into(),
+            ..Settings::default()
+        })
+        .unwrap();
+        assert_eq!(model_of(&st), "claude-test-2");
+    }
+
+    #[test]
+    fn claude_model_initialised_from_stored_settings_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        {
+            let db = Db::open(&path, secrets.as_ref()).unwrap();
+            let s = Settings {
+                claude_model: "claude-stored".into(),
+                ..Settings::default()
+            };
+            SettingsRepo(&db).save(&s).unwrap();
+        }
+        let st = AppState::open(path.clone(), secrets.clone(), noon_clock()).unwrap();
+        assert_eq!(model_of(&st), "claude-stored");
+        drop(st);
+
+        secrets.delete(SecretKey::DbKey).unwrap();
+        let st = AppState::open(path, secrets, noon_clock()).unwrap();
+        assert!(st.is_locked());
+        *st.claude_model.write().unwrap() = "stale".into();
+        st.reset().unwrap();
+        assert_eq!(model_of(&st), "claude-opus-5-5");
     }
 
     #[test]

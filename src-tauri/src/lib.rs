@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod auth;
 pub mod calendar;
 pub mod clock;
@@ -26,6 +27,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::calendar::refresh_calendar,
             commands::auth::ms_sign_in,
             commands::auth::ms_sign_out,
+            commands::ai::set_api_key,
+            commands::ai::clear_api_key,
+            commands::ai::test_claude,
         ])
         .events(collect_events![
             commands::settings::SettingsChanged,

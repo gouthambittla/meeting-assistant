@@ -1,3 +1,4 @@
+use crate::ai::AiError;
 use serde::{Serialize, Serializer};
 use specta::{
     Generics, Type, TypeCollection,
@@ -26,6 +27,14 @@ pub enum AppError {
     NotFound(String),
     #[error("{0}")]
     Io(String),
+    #[error("{0}")]
+    Ai(AiError),
+}
+
+impl From<AiError> for AppError {
+    fn from(e: AiError) -> Self {
+        AppError::Ai(e)
+    }
 }
 
 /// Wire kind of an error: the camelCase variant name.
@@ -41,6 +50,7 @@ pub enum AppErrorKind {
     InvalidInput,
     NotFound,
     Io,
+    Ai,
 }
 
 /// Wire shape of `AppError`; this is what specta exports as `AppError`.
@@ -63,6 +73,7 @@ impl AppError {
             AppError::InvalidInput(_) => AppErrorKind::InvalidInput,
             AppError::NotFound(_) => AppErrorKind::NotFound,
             AppError::Io(_) => AppErrorKind::Io,
+            AppError::Ai(_) => AppErrorKind::Ai,
         }
     }
 }
@@ -105,6 +116,7 @@ mod tests {
             (AppError::InvalidInput("m".into()), "invalidInput"),
             (AppError::NotFound("m".into()), "notFound"),
             (AppError::Io("m".into()), "io"),
+            (AppError::Ai(AiError::Overloaded), "ai"),
         ]
     }
 

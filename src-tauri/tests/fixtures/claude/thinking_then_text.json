@@ -1,0 +1,1 @@
+{"id":"msg_test_04","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"The user wants a greeting.","signature":"sig-test-abc"},{"type":"text","text":"Hello there."}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":15,"output_tokens":20}}

@@ -75,6 +75,30 @@ async msSignOut() : Promise<Result<null, AppError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async setApiKey(key: string) : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_api_key", { key }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clearApiKey() : Promise<Result<null, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_api_key") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async testClaude() : Promise<Result<ProviderHealth, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_claude") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -102,7 +126,7 @@ export type AppError = { kind: AppErrorKind; message: string }
 /**
  * Wire kind of an error: the camelCase variant name.
  */
-export type AppErrorKind = "secret" | "db" | "dbKeyMissing" | "calendar" | "auth" | "authRequired" | "invalidInput" | "notFound" | "io"
+export type AppErrorKind = "secret" | "db" | "dbKeyMissing" | "calendar" | "auth" | "authRequired" | "invalidInput" | "notFound" | "io" | "ai"
 /**
  * A cached meeting plus local bookkeeping that the calendar does not know.
  */
@@ -119,6 +143,7 @@ export type MeetingsUpdated = MeetingsView
  * What the UI shows: the cached meetings plus the state of the last refresh.
  */
 export type MeetingsView = { source: SourceKind; meetings: CachedMeeting[]; fetchedAt: string | null; userFirstName: string | null; refreshError: AppError | null }
+export type ProviderHealth = { ok: boolean; model: string; message: string }
 export type ResponseStatus = "none" | "organizer" | "accepted" | "tentativelyAccepted" | "declined" | "notResponded"
 export type Settings = { reminderMinutes: number; startWithWindows: boolean; theme: ThemePref; claudeModel: string; msClientId: string | null; msTenant: string }
 /**
