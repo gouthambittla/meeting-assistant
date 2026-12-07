@@ -1,0 +1,137 @@
+use crate::clock::Clock;
+use crate::db::{Db, Settings, SettingsRepo};
+use crate::error::{AppError, AppResult};
+use crate::secrets::SecretStore;
+use serde::Serialize;
+use specta::Type;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+/// Whether the app started without access to its database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupState {
+    pub locked: bool,
+}
+
+/// Shared application state. `db` is `None` while the app is locked (the
+/// database key is missing); only `reset_local_data` can unlock it.
+pub struct AppState {
+    db: RwLock<Option<Arc<Db>>>,
+    db_path: Option<PathBuf>,
+    pub secrets: Arc<dyn SecretStore>,
+    pub clock: Arc<dyn Clock>,
+    settings: RwLock<Settings>,
+}
+
+fn poisoned() -> AppError {
+    AppError::Db("state lock poisoned".into())
+}
+
+impl AppState {
+    /// Opens the database at `db_path`; a missing key starts the app locked.
+    pub fn open(
+        db_path: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+        clock: Arc<dyn Clock>,
+    ) -> AppResult<AppState> {
+        let (db, settings) = match Db::open(&db_path, secrets.as_ref()) {
+            Ok(db) => {
+                let settings = SettingsRepo(&db).load()?;
+                (Some(Arc::new(db)), settings)
+            }
+            Err(AppError::DbKeyMissing) => (None, Settings::default()),
+            Err(e) => return Err(e),
+        };
+        Ok(AppState {
+            db: RwLock::new(db),
+            db_path: Some(db_path),
+            secrets,
+            clock,
+            settings: RwLock::new(settings),
+        })
+    }
+
+    /// State over an in-memory database, for tests.
+    pub fn in_memory(secrets: Arc<dyn SecretStore>, clock: Arc<dyn Clock>) -> AppResult<AppState> {
+        let db = Db::open_in_memory()?;
+        let settings = SettingsRepo(&db).load()?;
+        Ok(AppState {
+            db: RwLock::new(Some(Arc::new(db))),
+            db_path: None,
+            secrets,
+            clock,
+            settings: RwLock::new(settings),
+        })
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.db.read().map(|d| d.is_none()).unwrap_or(true)
+    }
+
+    /// The open database, or `DbKeyMissing` while locked.
+    pub fn db(&self) -> AppResult<Arc<Db>> {
+        self.db
+            .read()
+            .map_err(|_| poisoned())?
+            .clone()
+            .ok_or(AppError::DbKeyMissing)
+    }
+
+    pub fn settings(&self) -> AppResult<Settings> {
+        self.db()?;
+        Ok(self.settings.read().map_err(|_| poisoned())?.clone())
+    }
+
+    /// Validates, persists and caches `new`.
+    pub fn save_settings(&self, new: Settings) -> AppResult<Settings> {
+        new.validate()?;
+        let db = self.db()?;
+        SettingsRepo(&db).save(&new)?;
+        *self.settings.write().map_err(|_| poisoned())? = new.clone();
+        Ok(new)
+    }
+
+    /// Deletes the database, creates a fresh one and unlocks the app.
+    pub fn reset(&self) -> AppResult<()> {
+        let path = self
+            .db_path
+            .as_ref()
+            .ok_or_else(|| AppError::InvalidInput("no database file to reset".into()))?;
+        let db = Db::reset(path, self.secrets.as_ref())?;
+        let settings = SettingsRepo(&db).load()?;
+        *self.settings.write().map_err(|_| poisoned())? = settings;
+        *self.db.write().map_err(|_| poisoned())? = Some(Arc::new(db));
+        Ok(())
+    }
+
+    pub fn startup_state(&self) -> StartupState {
+        StartupState {
+            locked: self.is_locked(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::SystemClock;
+    use crate::secrets::{MemorySecretStore, SecretKey};
+
+    #[test]
+    fn missing_key_starts_locked_and_reset_unlocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        drop(Db::open(&path, secrets.as_ref()).unwrap());
+        secrets.delete(SecretKey::DbKey).unwrap();
+
+        let state = AppState::open(path, secrets, Arc::new(SystemClock)).unwrap();
+        assert!(state.startup_state().locked);
+        assert_eq!(state.settings().unwrap_err(), AppError::DbKeyMissing);
+
+        state.reset().unwrap();
+        assert!(!state.startup_state().locked);
+        assert_eq!(state.settings().unwrap(), Settings::default());
+    }
+}
