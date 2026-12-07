@@ -204,11 +204,16 @@ mod tests {
             start: now(),
             end: now() + Duration::hours(1),
         };
-        let v = cal().list_events(r).await.unwrap();
-        // The all-day freeze event spans today, so overlap semantics include it.
-        let v: Vec<_> = v.into_iter().filter(|m| !m.is_all_day).collect();
-        assert_eq!(v.len(), 1);
-        assert_eq!(v[0].id, "sample-planning");
+        let mut ids: Vec<String> = cal()
+            .list_events(r)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        ids.sort();
+        // Overlap semantics: the all-day freeze event spans today, so it is included.
+        assert_eq!(ids, vec!["sample-freeze", "sample-planning"]);
     }
 
     #[tokio::test]
