@@ -350,6 +350,11 @@ impl AppState {
         // Reset forgets the Microsoft session too, so the sample calendar is right.
         self.secrets.delete(SecretKey::MsRefreshToken)?;
         let settings = SettingsRepo(&db).load()?;
+        self.unlock_with(db, settings)
+    }
+
+    /// Installs an opened database and everything built on it, and unlocks.
+    fn unlock_with(&self, db: Db, settings: Settings) -> AppResult<()> {
         let db = Arc::new(db);
         let (calendar, auth) = new_calendar(
             &db,
@@ -366,6 +371,25 @@ impl AppState {
         *self.db.write().map_err(|_| poisoned())? = Some(db);
         *self.lock_reason.write().map_err(|_| poisoned())? = None;
         Ok(())
+    }
+
+    /// Tries to open the existing database again (e.g. after Credential
+    /// Manager was unavailable at startup). Never deletes anything. Returns
+    /// the resulting startup state, with an updated reason if still locked.
+    pub fn retry_unlock(&self) -> StartupState {
+        if self.is_locked()
+            && let Some(path) = self.db_path.as_ref()
+        {
+            let opened = Db::open(path, self.secrets.as_ref())
+                .and_then(|db| SettingsRepo(&db).load().map(|s| (db, s)))
+                .and_then(|(db, s)| self.unlock_with(db, s));
+            if let Err(e) = opened
+                && let Ok(mut r) = self.lock_reason.write()
+            {
+                *r = Some(LockReason::from_open_error(&e));
+            }
+        }
+        self.startup_state()
     }
 
     /// Signs in to Microsoft in the system browser, switches the calendar to
@@ -524,6 +548,90 @@ mod tests {
         fn delete(&self, _: SecretKey) -> AppResult<()> {
             Err(AppError::Secret("credential store unavailable".into()))
         }
+    }
+
+    /// Fails every call until `ok` is set, then behaves like the memory store.
+    struct FlakyStore {
+        ok: std::sync::atomic::AtomicBool,
+        inner: MemorySecretStore,
+    }
+    impl FlakyStore {
+        fn check(&self) -> AppResult<()> {
+            if self.ok.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(AppError::Secret("credential store unavailable".into()))
+            }
+        }
+    }
+    impl SecretStore for FlakyStore {
+        fn get(&self, k: SecretKey) -> AppResult<Option<String>> {
+            self.check()?;
+            self.inner.get(k)
+        }
+        fn set(&self, k: SecretKey, v: &str) -> AppResult<()> {
+            self.check()?;
+            self.inner.set(k, v)
+        }
+        fn delete(&self, k: SecretKey) -> AppResult<()> {
+            self.check()?;
+            self.inner.delete(k)
+        }
+    }
+
+    #[test]
+    fn retry_unlock_opens_existing_data_once_credential_manager_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let store = Arc::new(FlakyStore {
+            ok: true.into(),
+            inner: MemorySecretStore::default(),
+        });
+        {
+            let db = Db::open(&path, store.as_ref()).unwrap();
+            let s = Settings {
+                reminder_minutes: 7,
+                ..Settings::default()
+            };
+            SettingsRepo(&db).save(&s).unwrap();
+        }
+        store.ok.store(false, std::sync::atomic::Ordering::SeqCst);
+        let st = AppState::open(path.clone(), store.clone(), Arc::new(SystemClock));
+        assert_eq!(st.startup_state(), locked(LockReason::KeyUnavailable));
+
+        // Still unavailable: stays locked, data untouched.
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(st.retry_unlock(), locked(LockReason::KeyUnavailable));
+        assert!(st.reset().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Back: retry opens the existing data without a reset.
+        store.ok.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            st.retry_unlock(),
+            StartupState {
+                locked: false,
+                reason: None
+            }
+        );
+        assert_eq!(st.settings().unwrap().reminder_minutes, 7);
+        assert!(st.calendar().is_ok());
+    }
+
+    #[test]
+    fn retry_unlock_reports_a_new_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let store = Arc::new(FlakyStore {
+            ok: true.into(),
+            inner: MemorySecretStore::default(),
+        });
+        drop(Db::open(&path, store.as_ref()).unwrap());
+        store.inner.delete(SecretKey::DbKey).unwrap();
+        store.ok.store(false, std::sync::atomic::Ordering::SeqCst);
+        let st = AppState::open(path, store.clone(), Arc::new(SystemClock));
+        store.ok.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(st.retry_unlock(), locked(LockReason::KeyMissing));
     }
 
     #[test]

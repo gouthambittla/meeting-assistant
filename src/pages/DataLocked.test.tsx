@@ -14,7 +14,7 @@ it("data locked screen resets", async () => {
   const reset = vi.fn(() => null);
   const reload = vi.fn();
   mockIpc({ reset_local_data: reset });
-  render(<DataLocked onReset={reload} />);
+  render(<DataLocked onUnlocked={reload} />);
   expect(
     screen.getByRole("heading", { name: "Local data can't be unlocked" }),
   ).toBeInTheDocument();
@@ -40,14 +40,50 @@ it("shows why it is locked in muted text when the file cannot be opened", () => 
   expect(screen.getByRole("button", { name: "Reset local data" })).toBeInTheDocument();
 });
 
-it("suggests a restart when Credential Manager could not be read", () => {
-  mockIpc({});
-  render(<DataLocked reason="keyUnavailable" />);
+const UNAVAILABLE =
+  "Windows Credential Manager couldn't be read. Your local data hasn't been changed.";
+
+it("offers Try again, not Reset, when Credential Manager could not be read", async () => {
+  const retry = vi.fn(() => ({ locked: false, reason: null }));
+  const unlocked = vi.fn();
+  const reset = vi.fn(() => null);
+  mockIpc({ retry_unlock: retry, reset_local_data: reset });
+  render(<DataLocked reason="keyUnavailable" onUnlocked={unlocked} />);
+  expect(screen.getByText(UNAVAILABLE)).toHaveClass("locked-reason");
+  expect(screen.queryByRole("button", { name: "Reset local data" })).toBeNull();
+  expect(screen.queryByText(/Resetting deletes/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(unlocked).toHaveBeenCalled());
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(reset).not.toHaveBeenCalled();
+});
+
+it("stays on Try again while Credential Manager is still unavailable", async () => {
+  const unlocked = vi.fn();
+  mockIpc({ retry_unlock: () => ({ locked: true, reason: "keyUnavailable" }) });
+  render(<DataLocked reason="keyUnavailable" onUnlocked={unlocked} />);
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(
-    screen.getByText(
-      "Windows Credential Manager couldn't be read. Restarting the app may fix this without a reset.",
-    ),
-  ).toHaveClass("locked-reason");
+    await screen.findByText("Still can't read Windows Credential Manager. Try again in a moment."),
+  ).toHaveAttribute("role", "alert");
+  expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Reset local data" })).toBeNull();
+  expect(unlocked).not.toHaveBeenCalled();
+});
+
+it("shows Reset when a retry finds the key is missing", async () => {
+  mockIpc({ retry_unlock: () => ({ locked: true, reason: "keyMissing" }) });
+  render(<DataLocked reason="keyUnavailable" />);
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("button", { name: "Reset local data" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+it("keeps Reset and no Try again when the file cannot be opened", () => {
+  mockIpc({});
+  render(<DataLocked reason="cannotUnlock" />);
+  expect(screen.getByRole("button", { name: "Reset local data" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
 it("adds no extra line when the key is missing", () => {

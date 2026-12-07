@@ -26,3 +26,17 @@ pub fn reset_local_data(
     scheduler.rearm();
     Ok(())
 }
+
+/// Tries to open the existing local data again without deleting anything.
+#[tauri::command]
+#[specta::specta]
+pub fn retry_unlock(
+    state: State<'_, Arc<AppState>>,
+    scheduler: State<'_, SchedulerHandle>,
+) -> StartupState {
+    let s = state.retry_unlock();
+    if !s.locked {
+        scheduler.rearm();
+    }
+    s
+}

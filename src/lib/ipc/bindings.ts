@@ -17,6 +17,12 @@ async resetLocalData() : Promise<Result<null, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Tries to open the existing local data again without deleting anything.
+ */
+async retryUnlock() : Promise<StartupState> {
+    return await TAURI_INVOKE("retry_unlock");
+},
 async getSettings() : Promise<Result<Settings, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_settings") };

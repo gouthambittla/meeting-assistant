@@ -27,6 +27,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             commands::get_startup_state,
             commands::reset_local_data,
+            commands::retry_unlock,
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::calendar::list_meetings,

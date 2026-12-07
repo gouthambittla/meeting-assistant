@@ -72,16 +72,19 @@ impl Db {
         Self::init(conn, TEST_KEY)
     }
 
-    /// Deletes the database files, generates a new key and recreates an empty DB.
+    /// Generates and stores a new key, then deletes the database files and
+    /// recreates an empty DB. The key is stored first: if Credential Manager
+    /// is unavailable, the error is returned and the files are left untouched.
     pub fn reset(path: &Path, secrets: &dyn SecretStore) -> AppResult<Db> {
+        let key = new_key();
+        secrets.set(SecretKey::DbKey, &key)?;
         remove_if_exists(path)?;
         for suffix in ["-wal", "-shm"] {
             let mut p = path.as_os_str().to_owned();
             p.push(suffix);
             remove_if_exists(&PathBuf::from(p))?;
         }
-        secrets.delete(SecretKey::DbKey)?;
-        Self::open(path, secrets)
+        Self::open_with_key(path, &key)
     }
 
     pub fn with_conn<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> AppResult<T> {
@@ -245,6 +248,19 @@ mod tests {
         let path = dir.path().join("app.db");
         assert!(Db::open(&path, &FailingSetStore).is_err());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn reset_with_unavailable_credential_store_leaves_db_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        drop(Db::open(&path, &MemorySecretStore::default()).unwrap());
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Db::reset(&path, &FailingSetStore),
+            Err(AppError::Secret(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
