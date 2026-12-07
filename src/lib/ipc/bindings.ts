@@ -42,6 +42,17 @@ async listMeetings() : Promise<Result<MeetingsView, AppError>> {
 }
 },
 /**
+ * Opens the meeting's Teams link (Teams app, else the browser).
+ */
+async joinMeeting(id: string) : Promise<Result<JoinedVia, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("join_meeting", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Refreshes from the calendar. Fails only while the app is locked; a failed
  * fetch comes back as the cached view with `refreshError` set.
  */
@@ -143,6 +154,10 @@ export type CachedMeeting = ({ id: string; seriesMasterId: string | null; title:
  * Floating calendar date for all-day events.
  */
 allDayDate: string | null; organizer: string | null; attendeesCount: number; joinUrl: string | null; location: string | null; response: ResponseStatus; isCancelled: boolean; isOnlineMeeting: boolean }) & { remindedAt: string | null }
+/**
+ * How a meeting was opened.
+ */
+export type JoinedVia = "teamsApp" | "browser"
 /**
  * Emitted after every calendar refresh, with the resulting view.
  */

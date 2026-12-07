@@ -5,7 +5,7 @@ use crate::calendar::{CalendarService, CalendarSource, MeetingsView, fake::FakeC
 use crate::clock::Clock;
 use crate::db::{Db, Settings, SettingsRepo};
 use crate::error::{AppError, AppResult};
-use crate::join::UrlOpener;
+use crate::join::{JoinedVia, SystemOpener, UrlOpener};
 use crate::secrets::{SecretKey, SecretStore};
 use serde::Serialize;
 use specta::Type;
@@ -35,6 +35,8 @@ pub struct AppState {
     ai: Arc<dyn AiProvider>,
     /// Shared with `ai`; follows `Settings.claude_model`.
     claude_model: Arc<RwLock<String>>,
+    /// Opens meeting links; replaceable in tests.
+    opener: Arc<dyn UrlOpener>,
 }
 
 /// Microsoft endpoints; injectable so tests can point them at a mock server.
@@ -173,6 +175,7 @@ impl AppState {
             ms_auth: RwLock::new(auth),
             ai,
             claude_model,
+            opener: Arc::new(SystemOpener),
         })
     }
 
@@ -198,6 +201,7 @@ impl AppState {
             ms_auth: RwLock::new(auth),
             ai,
             claude_model,
+            opener: Arc::new(SystemOpener),
         })
     }
 
@@ -206,6 +210,29 @@ impl AppState {
     fn with_ms_endpoints(mut self, authority: Url, graph: Url) -> Self {
         self.endpoints = MsEndpoints { authority, graph };
         self
+    }
+
+    /// Swaps the URL opener (tests only).
+    #[cfg(test)]
+    fn with_opener(mut self, opener: Arc<dyn UrlOpener>) -> Self {
+        self.opener = opener;
+        self
+    }
+
+    /// Opens the Teams link of meeting `id` from the current source's cache.
+    pub fn join_meeting(&self, id: &str) -> AppResult<JoinedVia> {
+        let view = self.calendar()?.view()?;
+        let cached = view
+            .meetings
+            .iter()
+            .find(|m| m.meeting.id == id)
+            .ok_or_else(|| AppError::NotFound("Meeting not found".into()))?;
+        let url = cached
+            .meeting
+            .join_url
+            .as_deref()
+            .ok_or_else(|| AppError::InvalidInput("This meeting has no Teams link".into()))?;
+        crate::join::join(self.opener.as_ref(), url)
     }
 
     /// The AI provider every model call goes through.
@@ -568,6 +595,76 @@ mod tests {
             .list(SourceKind::Microsoft, st.calendar().unwrap().window())
             .unwrap();
         assert!(ms.is_empty());
+    }
+
+    struct Recorder(Mutex<Vec<String>>);
+    impl UrlOpener for Recorder {
+        fn open(&self, url: &str) -> AppResult<()> {
+            self.0.lock().unwrap().push(url.to_string());
+            Ok(())
+        }
+        fn scheme_registered(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn join_unknown_id_not_found() {
+        let st = AppState::in_memory(Arc::new(MemorySecretStore::default()), noon_clock()).unwrap();
+        st.calendar().unwrap().refresh().await;
+        assert!(matches!(
+            st.join_meeting("nope"),
+            Err(AppError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn join_without_link_invalid() {
+        let rec = Arc::new(Recorder(Mutex::default()));
+        let st = AppState::in_memory(Arc::new(MemorySecretStore::default()), noon_clock())
+            .unwrap()
+            .with_opener(rec.clone());
+        let view = st.calendar().unwrap().refresh().await;
+        let m = view
+            .meetings
+            .iter()
+            .find(|m| m.meeting.join_url.is_none())
+            .expect("sample data has a meeting without a link");
+        assert_eq!(
+            st.join_meeting(&m.meeting.id).unwrap_err(),
+            AppError::InvalidInput("This meeting has no Teams link".into())
+        );
+        assert!(rec.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn join_opens_link_of_known_meeting() {
+        let rec = Arc::new(Recorder(Mutex::default()));
+        let st = AppState::in_memory(Arc::new(MemorySecretStore::default()), noon_clock())
+            .unwrap()
+            .with_opener(rec.clone());
+        let view = st.calendar().unwrap().refresh().await;
+        let m = view
+            .meetings
+            .iter()
+            .find(|m| m.meeting.join_url.is_some())
+            .expect("sample data has a meeting with a link");
+        assert_eq!(
+            st.join_meeting(&m.meeting.id).unwrap(),
+            crate::join::JoinedVia::Browser
+        );
+        assert_eq!(rec.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn join_locked_is_db_key_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        drop(Db::open(&path, secrets.as_ref()).unwrap());
+        secrets.delete(SecretKey::DbKey).unwrap();
+        let st = AppState::open(path, secrets, noon_clock()).unwrap();
+        assert_eq!(st.join_meeting("x").unwrap_err(), AppError::DbKeyMissing);
     }
 
     fn model_of(st: &AppState) -> String {

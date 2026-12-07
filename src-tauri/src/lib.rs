@@ -28,6 +28,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::calendar::list_meetings,
+            commands::calendar::join_meeting,
             commands::calendar::refresh_calendar,
             commands::auth::ms_sign_in,
             commands::auth::ms_sign_out,

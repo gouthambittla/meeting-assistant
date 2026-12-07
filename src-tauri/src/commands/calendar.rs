@@ -1,5 +1,6 @@
 use crate::calendar::MeetingsView;
 use crate::error::AppResult;
+use crate::join::JoinedVia;
 use crate::state::AppState;
 use serde::Serialize;
 use specta::Type;
@@ -28,4 +29,11 @@ pub async fn refresh_calendar(
     let view = state.calendar()?.refresh().await;
     let _ = MeetingsUpdated(view.clone()).emit(&app);
     Ok(view)
+}
+
+/// Opens the meeting's Teams link (Teams app, else the browser).
+#[tauri::command]
+#[specta::specta]
+pub fn join_meeting(state: State<'_, Arc<AppState>>, id: String) -> AppResult<JoinedVia> {
+    state.join_meeting(&id)
 }
