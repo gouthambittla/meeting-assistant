@@ -1,0 +1,46 @@
+:root {
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", monospace;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0C0D12;
+  --surface: #14161D;
+  --surface2: #1B1E27;
+  --border: #262A35;
+  --text: #ECEEF3;
+  --muted: #9BA1B0;
+  --accent: #8B93FF;
+  --accent-ink: #0C0D12;
+  --accent-soft: #1E2140;
+  --success: #4ADE80;
+  --warn: #FBBF24;
+  --warn-soft: #2B230F;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #F6F7F9;
+  --surface: #FFFFFF;
+  --surface2: #F1F3F6;
+  --border: #E3E6EB;
+  --text: #14161D;
+  --muted: #5B6270;
+  --accent: #4F46E5;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #EEF0FF;
+  --success: #15803D;
+  --warn: #8A5A00;
+  --warn-soft: #FDF1D6;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+}
