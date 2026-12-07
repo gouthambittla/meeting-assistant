@@ -30,6 +30,7 @@ let status = {
 let calls: Array<{ cmd: string; args: unknown }> = [];
 let failing: Record<string, unknown> = {};
 let saveGate: Promise<void> | null = null;
+let signInGate: Promise<void> | null = null;
 let claudeResult: unknown = { ok: true, model: "claude-opus-5-5", message: "x" };
 
 beforeEach(() => {
@@ -43,6 +44,7 @@ beforeEach(() => {
   calls = [];
   failing = {};
   saveGate = null;
+  signInGate = null;
   claudeResult = { ok: true, model: "claude-opus-5-5", message: "x" };
   window.matchMedia = ((q: string) => ({
     matches: false,
@@ -75,7 +77,11 @@ beforeEach(() => {
         return null;
       }),
       test_claude: rec("test_claude", () => claudeResult),
-      ms_sign_in: rec("ms_sign_in"),
+      ms_sign_in: async () => {
+        calls.push({ cmd: "ms_sign_in", args: undefined });
+        if (signInGate) await signInGate;
+        return null;
+      },
       ms_sign_out: rec("ms_sign_out"),
       send_test_reminder: rec("send_test_reminder"),
     },
@@ -208,6 +214,24 @@ describe("Settings", () => {
     await waitFor(() =>
       expect(calls.some((c) => c.cmd === "ms_sign_in")).toBe(true),
     );
+  });
+
+  it("sign in is busy and disabled while waiting for the browser", async () => {
+    settings.msClientId = GUID;
+    let finish!: () => void;
+    signInGate = new Promise<void>((r) => (finish = r));
+    const user = userEvent.setup();
+    setup();
+    await user.click(await screen.findByRole("button", { name: "Sign in" }));
+    const busy = await screen.findByRole("button", { name: "Waiting for browser…" });
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    await user.click(busy);
+    expect(calls.filter((c) => c.cmd === "ms_sign_in")).toHaveLength(1);
+
+    finish();
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeEnabled();
+    expect(calls.filter((c) => c.cmd === "ms_sign_in")).toHaveLength(1);
   });
 
   it("invalid client id shows message and is not saved", async () => {

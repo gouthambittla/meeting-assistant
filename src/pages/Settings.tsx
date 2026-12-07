@@ -60,6 +60,8 @@ export function Settings() {
   const [msError, setMsError] = useState<string | null>(null);
   const [reminderMsg, setReminderMsg] = useState<string | null>(null);
   const [msActionError, setMsActionError] = useState<string | null>(null);
+  // True while ms_sign_in waits for the browser (up to 5 minutes).
+  const [signingIn, setSigningIn] = useState(false);
   const [reminderSent, setReminderSent] = useState<string | null>(null);
 
   const current = useRef<SettingsData | null>(null);
@@ -224,11 +226,17 @@ export function Settings() {
   };
 
   const signIn = async () => {
+    if (signingIn) return;
     setMsActionError(null);
-    if (!(await flush())) return;
-    const r = await commands.msSignIn();
-    if (r.status !== "ok") setMsActionError(describeError(r.error));
-    await refreshStatus();
+    setSigningIn(true);
+    try {
+      if (!(await flush())) return;
+      const r = await commands.msSignIn();
+      if (r.status !== "ok") setMsActionError(describeError(r.error));
+      await refreshStatus();
+    } finally {
+      setSigningIn(false);
+    }
   };
   const signOut = async () => {
     setMsActionError(null);
@@ -366,11 +374,12 @@ export function Settings() {
               <button
                 type="button"
                 className="btn primary"
-                disabled={!clientIdValid}
+                disabled={!clientIdValid || signingIn}
+                aria-busy={signingIn}
                 aria-describedby={clientId.trim() === "" ? "signin-hint" : undefined}
                 onClick={() => void signIn()}
               >
-                Sign in
+                {signingIn ? "Waiting for browser…" : "Sign in"}
               </button>
               {clientId.trim() === "" && (
                 <span id="signin-hint" className="settings-hint">
