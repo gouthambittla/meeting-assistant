@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, events } from "../lib/ipc";
 import type { AppStatus } from "../lib/ipc";
+import { safe } from "../lib/ipc/useMeetings";
 
 export function StatusFooter() {
   const [status, setStatus] = useState<AppStatus | null>(null);
@@ -15,13 +16,13 @@ export function StatusFooter() {
     const unlisteners: Array<() => void> = [];
     for (const ev of [events.settingsChanged, events.meetingsUpdated]) {
       void ev.listen(refresh).then((u) => {
-        if (cancelled) u();
+        if (cancelled) safe(u);
         else unlisteners.push(u);
       });
     }
     return () => {
       cancelled = true;
-      unlisteners.forEach((u) => u());
+      unlisteners.forEach(safe);
     };
   }, []);
 

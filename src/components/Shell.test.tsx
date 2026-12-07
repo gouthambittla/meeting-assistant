@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AppRoutes } from "../app/routes";
 import { mockIpc } from "../test/ipcMock";
+import { sampleView } from "../test/fixtures";
 
 const status = {
   hasApiKey: false,
@@ -21,7 +22,16 @@ function renderAt(path: string) {
   );
 }
 
-beforeEach(() => mockIpc({ get_status: () => status }, { shouldMockEvents: true }));
+beforeEach(() =>
+  mockIpc(
+    {
+      get_status: () => status,
+      list_meetings: () => sampleView(),
+      take_pending_open_meeting: () => null,
+    },
+    { shouldMockEvents: true },
+  ),
+);
 afterEach(() => {
   cleanup();
   clearMocks();
@@ -67,7 +77,7 @@ describe("shortcuts", () => {
     await user.keyboard("gr");
     expect(await screen.findByText("Reports · coming in week 3")).toBeInTheDocument();
     await user.keyboard("gh");
-    expect(await screen.findByRole("heading", { name: "Home" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening), there$/ })).toBeInTheDocument();
   });
 });
 

@@ -1,11 +1,9 @@
 import { Route, Routes } from "react-router";
 import { Shell } from "../components/Shell";
+import { Home } from "../pages/Home";
 import { Placeholder } from "../pages/Placeholder";
 
-// Home and Settings are replaced by their own tasks.
-function Home() {
-  return <h1 className="page-title">Home</h1>;
-}
+// Settings is replaced by its own task.
 function Settings() {
   return <h1 className="page-title">Settings</h1>;
 }
