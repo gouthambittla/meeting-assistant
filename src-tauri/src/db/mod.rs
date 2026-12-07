@@ -15,7 +15,10 @@ use std::sync::{Mutex, MutexGuard, Once};
 const TEST_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(include_str!("../../migrations/0001_init.sql"))])
+    Migrations::new(vec![
+        M::up(include_str!("../../migrations/0001_init.sql")),
+        M::up(include_str!("../../migrations/0002_calendar_meta.sql")),
+    ])
 }
 
 /// SQLite marks itself initialized before SQLCipher's extra init hook has

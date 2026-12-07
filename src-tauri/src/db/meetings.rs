@@ -100,20 +100,27 @@ impl MeetingsRepo<'_> {
                     ],
                 )?;
             }
+            // The fetch time is its own record: an empty fetch has no rows to carry it.
+            tx.execute(
+                "INSERT INTO calendar_meta (source, fetched_at) VALUES (?1, ?2)
+                 ON CONFLICT(source) DO UPDATE SET fetched_at = excluded.fetched_at",
+                params![source_str(source), ts(fetched_at)],
+            )?;
             tx.commit()
         })
     }
 
-    /// Meetings overlapping `range`, ordered by start.
-    pub fn list(&self, range: TimeRange) -> AppResult<Vec<CachedMeeting>> {
+    /// Meetings of `source` overlapping `range`, ordered by start.
+    pub fn list(&self, source: SourceKind, range: TimeRange) -> AppResult<Vec<CachedMeeting>> {
         let rows = self.0.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT json, reminded_at FROM meetings
-                 WHERE start_utc < ?1 AND end_utc > ?2 ORDER BY start_utc, id",
+                 WHERE source = ?1 AND start_utc < ?2 AND end_utc > ?3 ORDER BY start_utc, id",
             )?;
-            stmt.query_map(params![ts(range.end), ts(range.start)], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-            })?
+            stmt.query_map(
+                params![source_str(source), ts(range.end), ts(range.start)],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()
         })?;
         rows.into_iter().map(|(j, r)| row_to_cached(j, r)).collect()
@@ -142,13 +149,23 @@ impl MeetingsRepo<'_> {
     }
 
     pub fn clear(&self) -> AppResult<()> {
-        self.0
-            .with_conn(|conn| conn.execute("DELETE FROM meetings", []).map(|_| ()))
+        self.0.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute("DELETE FROM meetings", [])?;
+            tx.execute("DELETE FROM calendar_meta", [])?;
+            tx.commit()
+        })
     }
 
-    pub fn last_fetched(&self) -> AppResult<Option<DateTime<Utc>>> {
+    /// Time of the last successful fetch for `source`.
+    pub fn last_fetched(&self, source: SourceKind) -> AppResult<Option<DateTime<Utc>>> {
         let s: Option<String> = self.0.with_conn(|conn| {
-            conn.query_row("SELECT MAX(fetched_at) FROM meetings", [], |r| r.get(0))
+            conn.query_row(
+                "SELECT fetched_at FROM calendar_meta WHERE source = ?1",
+                params![source_str(source)],
+                |r| r.get(0),
+            )
+            .optional()
         })?;
         s.as_deref().map(parse_ts).transpose()
     }
@@ -210,12 +227,12 @@ mod tests {
                 meeting("b", t0() + Duration::hours(2)),
             ],
         );
-        let listed = repo.list(range()).unwrap();
+        let listed = repo.list(SourceKind::Sample, range()).unwrap();
         assert_eq!(ids(&listed), vec!["a", "b", "c"]);
         assert_eq!(listed[0].meeting, meeting("a", t0() + Duration::hours(1)));
         assert_eq!(repo.get("b").unwrap().unwrap().meeting.title, "Meeting b");
         assert!(repo.get("zzz").unwrap().is_none());
-        assert_eq!(repo.last_fetched().unwrap(), Some(t0()));
+        assert_eq!(repo.last_fetched(SourceKind::Sample).unwrap(), Some(t0()));
     }
 
     #[test]
@@ -230,7 +247,10 @@ mod tests {
             ],
         );
         replace(&repo, &[meeting("b", t0() + Duration::hours(2))]);
-        assert_eq!(ids(&repo.list(range()).unwrap()), vec!["b"]);
+        assert_eq!(
+            ids(&repo.list(SourceKind::Sample, range()).unwrap()),
+            vec!["b"]
+        );
     }
 
     #[test]
@@ -266,8 +286,37 @@ mod tests {
         let repo = MeetingsRepo(&db);
         replace(&repo, &[meeting("a", t0() + Duration::hours(1))]);
         repo.clear().unwrap();
-        assert!(repo.list(range()).unwrap().is_empty());
-        assert_eq!(repo.last_fetched().unwrap(), None);
+        assert!(repo.list(SourceKind::Sample, range()).unwrap().is_empty());
+        assert_eq!(repo.last_fetched(SourceKind::Sample).unwrap(), None);
+    }
+
+    #[test]
+    fn other_source_rows_untouched_and_not_listed() {
+        let db = db();
+        let repo = MeetingsRepo(&db);
+        repo.replace_range(
+            SourceKind::Microsoft,
+            range(),
+            &[meeting("ms", t0() + Duration::hours(1))],
+            t0(),
+        )
+        .unwrap();
+        replace(&repo, &[meeting("a", t0() + Duration::hours(1))]);
+        replace(&repo, &[]);
+        assert!(repo.list(SourceKind::Sample, range()).unwrap().is_empty());
+        assert_eq!(
+            ids(&repo.list(SourceKind::Microsoft, range()).unwrap()),
+            vec!["ms"]
+        );
+    }
+
+    #[test]
+    fn empty_replace_records_fetch_time() {
+        let db = db();
+        let repo = MeetingsRepo(&db);
+        assert_eq!(repo.last_fetched(SourceKind::Sample).unwrap(), None);
+        replace(&repo, &[]);
+        assert_eq!(repo.last_fetched(SourceKind::Sample).unwrap(), Some(t0()));
     }
 
     #[test]
@@ -283,7 +332,10 @@ mod tests {
             .unwrap();
         replace(&repo, &[meeting("a", t0() + Duration::hours(1))]);
         replace(&repo, &[]);
-        assert!(repo.list(range()).unwrap().is_empty());
-        assert_eq!(ids(&repo.list(far).unwrap()), vec!["far"]);
+        assert!(repo.list(SourceKind::Sample, range()).unwrap().is_empty());
+        assert_eq!(
+            ids(&repo.list(SourceKind::Sample, far).unwrap()),
+            vec!["far"]
+        );
     }
 }

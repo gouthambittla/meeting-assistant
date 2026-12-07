@@ -94,10 +94,11 @@ impl CalendarService {
     /// The cached view, without contacting the calendar.
     pub fn view(&self) -> AppResult<MeetingsView> {
         let repo = MeetingsRepo(&self.db);
+        let kind = self.source()?.kind();
         Ok(MeetingsView {
-            source: self.source()?.kind(),
-            meetings: repo.list(self.window())?,
-            fetched_at: repo.last_fetched()?,
+            source: kind,
+            meetings: repo.list(kind, self.window())?,
+            fetched_at: repo.last_fetched(kind)?,
             user_first_name: self.first_name.lock().map_err(|_| lock_err())?.clone(),
             refresh_error: None,
         })
@@ -113,8 +114,12 @@ impl CalendarService {
     }
 
     fn failed_view(&self, e: AppError) -> MeetingsView {
+        let kind = self
+            .source()
+            .map(|s| s.kind())
+            .unwrap_or(SourceKind::Sample);
         let mut v = self.view().unwrap_or_else(|_| MeetingsView {
-            source: SourceKind::Sample,
+            source: kind,
             meetings: Vec::new(),
             fetched_at: None,
             user_first_name: None,
@@ -131,11 +136,15 @@ impl CalendarService {
         let meetings = source.list_events(range).await?;
         // A first-name failure must not fail the refresh.
         let name = source.user_first_name().await.ok().flatten();
-        // The source may have been switched while we were fetching.
-        if self.source()?.kind() != kind {
-            return Ok(());
+        // Hold the source lock across the check and the write so a concurrent
+        // `set_source` cannot clear the cache in between and have stale rows land.
+        {
+            let current = self.source.read().map_err(|_| lock_err())?;
+            if current.kind() != kind {
+                return Ok(());
+            }
+            MeetingsRepo(&self.db).replace_range(kind, range, &meetings, self.clock.now())?;
         }
-        MeetingsRepo(&self.db).replace_range(kind, range, &meetings, self.clock.now())?;
         if let Some(name) = name {
             *self.first_name.lock().map_err(|_| lock_err())? = Some(name);
         }
@@ -242,6 +251,78 @@ mod tests {
         assert_eq!(v.user_first_name.as_deref(), Some("Dana"));
     }
 
+    struct EmptySample;
+
+    #[async_trait]
+    impl CalendarSource for EmptySample {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Sample
+        }
+        async fn list_events(&self, _: TimeRange) -> AppResult<Vec<Meeting>> {
+            Ok(vec![])
+        }
+        async fn user_first_name(&self) -> AppResult<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_refresh_records_fetch_time() {
+        let s = service();
+        s.refresh().await;
+        s.set_source(Arc::new(EmptySample)).unwrap();
+        let v = s.refresh().await;
+        assert!(v.meetings.is_empty());
+        assert_eq!(v.fetched_at, Some(clock().now()));
+    }
+
+    #[tokio::test]
+    async fn view_lists_only_current_source_rows() {
+        let c = clock();
+        let db = Arc::new(Db::open_in_memory().unwrap());
+        let s = CalendarService::new(
+            db.clone(),
+            c.clone(),
+            Arc::new(FakeCalendar::new(c.clone())),
+        );
+        s.refresh().await;
+        let w = s.window();
+        let mut other = FakeCalendar::new(c.clone()).list_events(w).await.unwrap();
+        other.truncate(1);
+        other[0].id = "ms-1".into();
+        MeetingsRepo(&db)
+            .replace_range(SourceKind::Microsoft, w, &other, c.now())
+            .unwrap();
+        let v = s.view().unwrap();
+        assert_eq!(v.meetings.len(), 9);
+        // The other source's row is untouched by a sample refresh.
+        s.refresh().await;
+        assert!(MeetingsRepo(&db).get("ms-1").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_view_reports_current_source_kind() {
+        let s = service();
+        s.set_source(Arc::new(MicrosoftStub)).unwrap();
+        struct FailMs;
+        #[async_trait]
+        impl CalendarSource for FailMs {
+            fn kind(&self) -> SourceKind {
+                SourceKind::Microsoft
+            }
+            async fn list_events(&self, _: TimeRange) -> AppResult<Vec<Meeting>> {
+                Err(AppError::AuthRequired)
+            }
+            async fn user_first_name(&self) -> AppResult<Option<String>> {
+                Ok(None)
+            }
+        }
+        s.set_source(Arc::new(FailMs)).unwrap();
+        let v = s.refresh().await;
+        assert_eq!(v.source, SourceKind::Microsoft);
+        assert!(v.refresh_error.is_some());
+    }
+
     #[tokio::test]
     async fn same_kind_switch_keeps_cache() {
         let s = service();
@@ -287,5 +368,10 @@ mod tests {
         assert!(refresh_due(t, t, t + Duration::minutes(10), i));
         // Recent refresh and small gap: not due.
         assert!(!refresh_due(t + secs(100), t + secs(90), t + secs(130), i));
+        // Sleep boundary with a recent refresh: a gap of exactly 10 minutes is
+        // not a resume, one second more is.
+        let m = Duration::minutes;
+        assert!(!refresh_due(t, t + m(9), t + m(10), i));
+        assert!(refresh_due(t, t + m(9), t + m(10) + secs(1), i));
     }
 }
