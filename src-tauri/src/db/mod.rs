@@ -33,10 +33,11 @@ impl Db {
             Some(key) => Self::open_with_key(path, &key),
             None if path.exists() => Err(AppError::DbKeyMissing),
             None => {
+                // Persist the key before the file exists: a leftover key with no
+                // file is harmless, a file with no key forces a destructive reset.
                 let key = new_key();
-                let db = Self::open_with_key(path, &key)?;
                 secrets.set(SecretKey::DbKey, &key)?;
-                Ok(db)
+                Self::open_with_key(path, &key)
             }
         }
     }
@@ -187,5 +188,44 @@ mod tests {
         let v2 = user_version(&Db::open(&path, &secrets).unwrap());
         assert_eq!(v1, v2);
         assert!(v1 >= 1);
+    }
+
+    struct FailingSetStore;
+    impl SecretStore for FailingSetStore {
+        fn get(&self, _: SecretKey) -> AppResult<Option<String>> {
+            Ok(None)
+        }
+        fn set(&self, _: SecretKey, _: &str) -> AppResult<()> {
+            Err(AppError::Secret("store unavailable".into()))
+        }
+        fn delete(&self, _: SecretKey) -> AppResult<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn failed_key_persist_creates_no_db_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        assert!(Db::open(&path, &FailingSetStore).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn wrong_key_errors_without_touching_file_or_leaking_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets = MemorySecretStore::default();
+        drop(Db::open(&path, &secrets).unwrap());
+        let before = std::fs::read(&path).unwrap();
+        let wrong = "ab".repeat(32);
+        secrets.set(SecretKey::DbKey, &wrong).unwrap();
+        let err = match Db::open(&path, &secrets) {
+            Err(e) => e,
+            Ok(_) => panic!("open with wrong key must fail"),
+        };
+        assert!(matches!(err, AppError::Db(_)), "got {err:?}");
+        assert!(!err.to_string().contains(&wrong));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }
