@@ -32,6 +32,26 @@ async saveSettings(settings: Settings) : Promise<Result<Settings, AppError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async listMeetings() : Promise<Result<MeetingsView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_meetings") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Refreshes from the calendar. Fails only while the app is locked; a failed
+ * fetch comes back as the cached view with `refreshError` set.
+ */
+async refreshCalendar() : Promise<Result<MeetingsView, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("refresh_calendar") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -39,8 +59,10 @@ async saveSettings(settings: Settings) : Promise<Result<Settings, AppError>> {
 
 
 export const events = __makeEvents__<{
+meetingsUpdated: MeetingsUpdated,
 settingsChanged: SettingsChanged
 }>({
+meetingsUpdated: "meetings-updated",
 settingsChanged: "settings-changed"
 })
 
@@ -58,11 +80,29 @@ export type AppError = { kind: AppErrorKind; message: string }
  * Wire kind of an error: the camelCase variant name.
  */
 export type AppErrorKind = "secret" | "db" | "dbKeyMissing" | "calendar" | "auth" | "authRequired" | "invalidInput" | "notFound" | "io"
+/**
+ * A cached meeting plus local bookkeeping that the calendar does not know.
+ */
+export type CachedMeeting = ({ id: string; seriesMasterId: string | null; title: string; start: string; end: string; isAllDay: boolean; 
+/**
+ * Floating calendar date for all-day events.
+ */
+allDayDate: string | null; organizer: string | null; attendeesCount: number; joinUrl: string | null; location: string | null; response: ResponseStatus; isCancelled: boolean; isOnlineMeeting: boolean }) & { remindedAt: string | null }
+/**
+ * Emitted after every calendar refresh, with the resulting view.
+ */
+export type MeetingsUpdated = MeetingsView
+/**
+ * What the UI shows: the cached meetings plus the state of the last refresh.
+ */
+export type MeetingsView = { source: SourceKind; meetings: CachedMeeting[]; fetchedAt: string | null; userFirstName: string | null; refreshError: AppError | null }
+export type ResponseStatus = "none" | "organizer" | "accepted" | "tentativelyAccepted" | "declined" | "notResponded"
 export type Settings = { reminderMinutes: number; startWithWindows: boolean; theme: ThemePref; claudeModel: string; msClientId: string | null; msTenant: string }
 /**
  * Emitted after settings were saved.
  */
 export type SettingsChanged = Settings
+export type SourceKind = "sample" | "microsoft"
 /**
  * Whether the app started without access to its database.
  */

@@ -1,3 +1,4 @@
+pub mod calendar;
 pub mod settings;
 
 use crate::error::AppResult;

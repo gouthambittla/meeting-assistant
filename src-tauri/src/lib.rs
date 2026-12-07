@@ -20,8 +20,40 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::reset_local_data,
             commands::settings::get_settings,
             commands::settings::save_settings,
+            commands::calendar::list_meetings,
+            commands::calendar::refresh_calendar,
         ])
-        .events(collect_events![commands::settings::SettingsChanged])
+        .events(collect_events![
+            commands::settings::SettingsChanged,
+            commands::calendar::MeetingsUpdated
+        ])
+}
+
+/// Refreshes the calendar on start, every five minutes, and right after the
+/// laptop resumes from sleep. Does nothing while the app is locked.
+fn spawn_refresh_loop(app: tauri::AppHandle) {
+    use calendar::service::{POLL_INTERVAL, REFRESH_INTERVAL, refresh_due};
+    use tauri_specta::Event;
+    tauri::async_runtime::spawn(async move {
+        let mut last_poll = chrono::Utc::now();
+        let mut last_refresh: Option<chrono::DateTime<chrono::Utc>> = None;
+        loop {
+            let now = chrono::Utc::now();
+            let due =
+                last_refresh.is_none_or(|lr| refresh_due(last_poll, lr, now, REFRESH_INTERVAL));
+            last_poll = now;
+            if due {
+                let state = app.state::<state::AppState>();
+                // A locked app has no calendar; try again on the next poll.
+                if let Ok(cal) = state.calendar() {
+                    let view = cal.refresh().await;
+                    let _ = commands::calendar::MeetingsUpdated(view).emit(&app);
+                    last_refresh = Some(chrono::Utc::now());
+                }
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -39,6 +71,7 @@ pub fn run() {
                 Arc::new(clock::SystemClock),
             )?;
             app.manage(state);
+            spawn_refresh_loop(app.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!())

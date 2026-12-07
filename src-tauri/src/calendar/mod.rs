@@ -1,9 +1,11 @@
 pub mod fake;
 pub mod model;
+pub mod service;
 
 use crate::error::AppResult;
 use async_trait::async_trait;
 pub use model::{Meeting, ResponseStatus, SourceKind, TimeRange};
+pub use service::{CalendarService, MeetingsView};
 
 #[async_trait]
 pub trait CalendarSource: Send + Sync {

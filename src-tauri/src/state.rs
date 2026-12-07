@@ -1,3 +1,4 @@
+use crate::calendar::{CalendarService, fake::FakeCalendar};
 use crate::clock::Clock;
 use crate::db::{Db, Settings, SettingsRepo};
 use crate::error::{AppError, AppResult};
@@ -22,10 +23,20 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub clock: Arc<dyn Clock>,
     settings: RwLock<Settings>,
+    calendar: RwLock<Option<Arc<CalendarService>>>,
 }
 
 fn poisoned() -> AppError {
     AppError::Db("state lock poisoned".into())
+}
+
+/// A calendar service over `db`, starting on the sample calendar.
+fn new_calendar(db: &Arc<Db>, clock: &Arc<dyn Clock>) -> Arc<CalendarService> {
+    Arc::new(CalendarService::new(
+        db.clone(),
+        clock.clone(),
+        Arc::new(FakeCalendar::new(clock.clone())),
+    ))
 }
 
 impl AppState {
@@ -43,12 +54,14 @@ impl AppState {
             Err(AppError::DbKeyMissing) => (None, Settings::default()),
             Err(e) => return Err(e),
         };
+        let calendar = db.as_ref().map(|d| new_calendar(d, &clock));
         Ok(AppState {
             db: RwLock::new(db),
             db_path: Some(db_path),
             secrets,
             clock,
             settings: RwLock::new(settings),
+            calendar: RwLock::new(calendar),
         })
     }
 
@@ -56,12 +69,15 @@ impl AppState {
     pub fn in_memory(secrets: Arc<dyn SecretStore>, clock: Arc<dyn Clock>) -> AppResult<AppState> {
         let db = Db::open_in_memory()?;
         let settings = SettingsRepo(&db).load()?;
+        let db = Arc::new(db);
+        let calendar = new_calendar(&db, &clock);
         Ok(AppState {
-            db: RwLock::new(Some(Arc::new(db))),
+            db: RwLock::new(Some(db)),
             db_path: None,
             secrets,
             clock,
             settings: RwLock::new(settings),
+            calendar: RwLock::new(Some(calendar)),
         })
     }
 
@@ -72,6 +88,15 @@ impl AppState {
     /// The open database, or `DbKeyMissing` while locked.
     pub fn db(&self) -> AppResult<Arc<Db>> {
         self.db
+            .read()
+            .map_err(|_| poisoned())?
+            .clone()
+            .ok_or(AppError::DbKeyMissing)
+    }
+
+    /// The calendar service, or `DbKeyMissing` while locked.
+    pub fn calendar(&self) -> AppResult<Arc<CalendarService>> {
+        self.calendar
             .read()
             .map_err(|_| poisoned())?
             .clone()
@@ -104,7 +129,9 @@ impl AppState {
         let db = Db::reset(path, self.secrets.as_ref())?;
         let settings = SettingsRepo(&db).load()?;
         *self.settings.write().map_err(|_| poisoned())? = settings;
-        *self.db.write().map_err(|_| poisoned())? = Some(Arc::new(db));
+        let db = Arc::new(db);
+        *self.calendar.write().map_err(|_| poisoned())? = Some(new_calendar(&db, &self.clock));
+        *self.db.write().map_err(|_| poisoned())? = Some(db);
         Ok(())
     }
 
@@ -144,8 +171,11 @@ mod tests {
         assert!(state.startup_state().locked);
         assert_eq!(state.settings().unwrap_err(), AppError::DbKeyMissing);
 
+        assert_eq!(state.calendar().err(), Some(AppError::DbKeyMissing));
+
         state.reset().unwrap();
         assert!(!state.startup_state().locked);
+        assert!(state.calendar().is_ok());
         assert_eq!(state.settings().unwrap(), Settings::default());
     }
 }

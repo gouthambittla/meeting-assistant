@@ -1,5 +1,7 @@
+mod meetings;
 mod settings;
 
+pub use meetings::{CachedMeeting, MeetingsRepo};
 pub use settings::{Settings, SettingsRepo, ThemePref};
 
 use crate::error::{AppError, AppResult};
