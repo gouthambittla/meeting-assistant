@@ -39,6 +39,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::ai::test_claude,
             commands::system::send_test_reminder,
             commands::system::take_pending_open_meeting,
+            commands::system::get_status,
         ])
         .events(collect_events![
             commands::settings::SettingsChanged,

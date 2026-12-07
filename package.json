@@ -18,7 +18,8 @@
     "@fontsource-variable/geist-mono": "^5.3.1",
     "@tauri-apps/api": "^2",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "react-router": "^7.18.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -124,6 +124,9 @@ async sendTestReminder() : Promise<Result<null, AppError>> {
  */
 async takePendingOpenMeeting() : Promise<string | null> {
     return await TAURI_INVOKE("take_pending_open_meeting");
+},
+async getStatus() : Promise<AppStatus> {
+    return await TAURI_INVOKE("get_status");
 }
 }
 
@@ -154,6 +157,14 @@ export type AppError = { kind: AppErrorKind; message: string }
  * Wire kind of an error: the camelCase variant name.
  */
 export type AppErrorKind = "secret" | "db" | "dbKeyMissing" | "calendar" | "auth" | "authRequired" | "invalidInput" | "notFound" | "io" | "ai"
+/**
+ * What the sidebar footer shows. Booleans only; no secret ever leaves Rust.
+ */
+export type AppStatus = { hasApiKey: boolean; calendarSource: SourceKind; msSignedIn: boolean; 
+/**
+ * Display name of the signed-in account; `None` until one is recorded.
+ */
+msAccount: string | null }
 /**
  * A cached meeting plus local bookkeeping that the calendar does not know.
  */
