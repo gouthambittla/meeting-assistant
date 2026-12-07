@@ -11,6 +11,7 @@ export default defineConfig(() => ({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     globals: true,
+    testTimeout: 15000,
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

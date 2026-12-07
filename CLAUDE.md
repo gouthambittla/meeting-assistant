@@ -47,7 +47,7 @@ One user, one laptop. Not a team product.
   default model `claude-opus-5-5`. Do not send `temperature`, `top_p`, `top_k`.
   Keep unknown response blocks (e.g. `thinking`) as `ContentBlock::Opaque` and
   send them back unchanged.
-- UI libraries: react-router, cmdk, @fontsource-variable/geist(+mono).
+- UI libraries: react-router (v7), cmdk, @fontsource-variable/geist(+mono).
 - Tests: Vitest + React Testing Library; `cargo test` with `wiremock`.
 - Package manager: pnpm.
 
