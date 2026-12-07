@@ -46,6 +46,7 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 specta-typescript = "=0.0.9"
 tempfile = "3.27.0"
 wiremock = "0.6.5"
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 codegen-units = 1
@@ -53,3 +54,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[target."cfg(windows)".dependencies]
+tauri-winrt-notification = "0.8.1"

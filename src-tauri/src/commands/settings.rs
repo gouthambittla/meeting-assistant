@@ -1,8 +1,10 @@
 use crate::db::Settings;
 use crate::error::AppResult;
+use crate::reminders::SchedulerHandle;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
@@ -20,7 +22,7 @@ pub fn save_settings_impl(state: &AppState, s: Settings) -> AppResult<Settings> 
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
+pub fn get_settings(state: State<'_, Arc<AppState>>) -> AppResult<Settings> {
     get_settings_impl(&state)
 }
 
@@ -28,10 +30,13 @@ pub fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
 #[specta::specta]
 pub fn save_settings(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
+    scheduler: State<'_, SchedulerHandle>,
     settings: Settings,
 ) -> AppResult<Settings> {
     let saved = save_settings_impl(&state, settings)?;
+    // The reminder lead time may have changed.
+    scheduler.rearm();
     // A failed emit must not fail a save that already succeeded.
     let _ = SettingsChanged(saved.clone()).emit(&app);
     // Changing the Microsoft app signs out and swaps the calendar source.

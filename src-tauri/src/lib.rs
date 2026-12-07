@@ -6,6 +6,8 @@ pub mod commands;
 pub mod db;
 pub mod error;
 pub mod join;
+pub mod notify;
+pub mod reminders;
 pub mod secrets;
 pub mod state;
 
@@ -14,6 +16,8 @@ use tauri::Manager;
 use tauri_specta::{Builder, collect_commands, collect_events};
 
 const KEYRING_SERVICE: &str = "com.meetingassistant.desktop";
+/// AppUserModelID for toasts: the bundle identifier.
+const TOAST_APP_ID: &str = "com.meetingassistant.desktop";
 
 /// All commands and events exposed to the web view.
 pub fn specta_builder() -> Builder<tauri::Wry> {
@@ -30,6 +34,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::ai::set_api_key,
             commands::ai::clear_api_key,
             commands::ai::test_claude,
+            commands::system::send_test_reminder,
         ])
         .events(collect_events![
             commands::settings::SettingsChanged,
@@ -51,7 +56,7 @@ fn spawn_refresh_loop(app: tauri::AppHandle) {
                 last_refresh.is_none_or(|lr| refresh_due(last_poll, lr, now, REFRESH_INTERVAL));
             last_poll = now;
             if due {
-                let state = app.state::<state::AppState>();
+                let state = app.state::<Arc<state::AppState>>();
                 // A locked app has no calendar; try again on the next poll.
                 if let Ok(cal) = state.calendar() {
                     let view = cal.refresh().await;
@@ -64,6 +69,45 @@ fn spawn_refresh_loop(app: tauri::AppHandle) {
     });
 }
 
+/// The toast notifier. Toast actions are only partly wired: `Open` shows and
+/// focuses the main window; the `open-meeting` event arrives in Task 10 and
+/// joining in Task 11. Toasts and their buttons need the installed build, which
+/// registers the AppUserModelID (the bundle identifier).
+fn build_notifier(app: tauri::AppHandle) -> Arc<dyn notify::Notifier> {
+    #[cfg(windows)]
+    {
+        use notify::ToastAction;
+        let on_action = Arc::new(move |action: ToastAction| match action {
+            ToastAction::Open(_id) => {
+                // Task 10: emit `open-meeting` with the id.
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+            ToastAction::Join(_id) => {
+                // Task 10/11: join the meeting; nothing to do yet.
+            }
+        });
+        Arc::new(notify::toast::WindowsToastNotifier::new(
+            TOAST_APP_ID,
+            on_action,
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        struct Silent;
+        impl notify::Notifier for Silent {
+            fn show(&self, _: &notify::ReminderToast) -> error::AppResult<()> {
+                Ok(())
+            }
+        }
+        Arc::new(Silent)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = specta_builder();
@@ -73,12 +117,19 @@ pub fn run() {
             builder.mount_events(app);
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let state = state::AppState::open(
+            let state = Arc::new(state::AppState::open(
                 dir.join("app.db"),
                 Arc::new(secrets::KeyringStore::new(KEYRING_SERVICE)),
                 Arc::new(clock::SystemClock),
-            )?;
-            app.manage(state);
+            )?);
+            app.manage(state.clone());
+            let notifier = build_notifier(app.handle().clone());
+            app.manage(notifier.clone());
+            // `block_on` enters the async runtime so the scheduler can spawn.
+            let scheduler = tauri::async_runtime::block_on(async {
+                reminders::Scheduler::spawn(state, notifier)
+            });
+            app.manage(scheduler);
             spawn_refresh_loop(app.handle().clone());
             Ok(())
         })

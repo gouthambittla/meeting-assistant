@@ -2,6 +2,7 @@ use crate::ai::ProviderHealth;
 use crate::error::{AppError, AppResult};
 use crate::secrets::SecretKey;
 use crate::state::AppState;
+use std::sync::Arc;
 use tauri::State;
 
 pub fn set_api_key_impl(state: &AppState, key: &str) -> AppResult<()> {
@@ -25,19 +26,19 @@ pub async fn test_claude_impl(state: &AppState) -> AppResult<ProviderHealth> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn set_api_key(state: State<'_, AppState>, key: String) -> AppResult<()> {
+pub fn set_api_key(state: State<'_, Arc<AppState>>, key: String) -> AppResult<()> {
     set_api_key_impl(&state, &key)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn clear_api_key(state: State<'_, AppState>) -> AppResult<()> {
+pub fn clear_api_key(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     clear_api_key_impl(&state)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn test_claude(state: State<'_, AppState>) -> AppResult<ProviderHealth> {
+pub async fn test_claude(state: State<'_, Arc<AppState>>) -> AppResult<ProviderHealth> {
     test_claude_impl(&state).await
 }
 
