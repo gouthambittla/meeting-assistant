@@ -1,14 +1,14 @@
 import { useCallback, useState } from "react";
 import { Outlet, useNavigate } from "react-router";
 import { useShortcuts } from "../app/useShortcuts";
+import { CommandBar } from "./CommandBar";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import "./shell.css";
 
 export function Shell() {
   const navigate = useNavigate();
-  // The command bar itself arrives in a later task; Shell owns its open state.
-  const [, setCommandBarOpen] = useState(false);
+  const [commandBarOpen, setCommandBarOpen] = useState(false);
   const openCommandBar = useCallback(() => setCommandBarOpen(true), []);
   useShortcuts({ onNavigate: (p) => void navigate(p), onOpenCommandBar: openCommandBar });
 
@@ -21,6 +21,7 @@ export function Shell() {
           <Outlet />
         </main>
       </div>
+      <CommandBar open={commandBarOpen} onOpenChange={setCommandBarOpen} />
     </div>
   );
 }
