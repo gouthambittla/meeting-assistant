@@ -1,12 +1,16 @@
-use crate::calendar::{CalendarService, fake::FakeCalendar};
+use crate::auth::{MsAuth, MsAuthConfig};
+use crate::calendar::graph::GraphCalendar;
+use crate::calendar::{CalendarService, CalendarSource, MeetingsView, fake::FakeCalendar};
 use crate::clock::Clock;
 use crate::db::{Db, Settings, SettingsRepo};
 use crate::error::{AppError, AppResult};
-use crate::secrets::SecretStore;
+use crate::join::UrlOpener;
+use crate::secrets::{SecretKey, SecretStore};
 use serde::Serialize;
 use specta::Type;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use url::Url;
 
 /// Whether the app started without access to its database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -24,19 +28,89 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     settings: RwLock<Settings>,
     calendar: RwLock<Option<Arc<CalendarService>>>,
+    http: reqwest::Client,
+    endpoints: MsEndpoints,
+    ms_auth: RwLock<Option<Arc<MsAuth>>>,
+}
+
+/// Microsoft endpoints; injectable so tests can point them at a mock server.
+#[derive(Clone)]
+struct MsEndpoints {
+    authority: Url,
+    graph: Url,
+}
+
+impl Default for MsEndpoints {
+    fn default() -> Self {
+        Self {
+            authority: Url::parse("https://login.microsoftonline.com").expect("static URL"),
+            graph: Url::parse("https://graph.microsoft.com/v1.0").expect("static URL"),
+        }
+    }
+}
+
+fn new_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_default()
 }
 
 fn poisoned() -> AppError {
     AppError::Db("state lock poisoned".into())
 }
 
-/// A calendar service over `db`, starting on the sample calendar.
-fn new_calendar(db: &Arc<Db>, clock: &Arc<dyn Clock>) -> Arc<CalendarService> {
-    Arc::new(CalendarService::new(
-        db.clone(),
+/// Auth for the configured client ID, or `None` without one.
+fn build_auth(
+    settings: &Settings,
+    secrets: &Arc<dyn SecretStore>,
+    clock: &Arc<dyn Clock>,
+    http: &reqwest::Client,
+    ep: &MsEndpoints,
+) -> Option<Arc<MsAuth>> {
+    let client_id = settings
+        .ms_client_id
+        .as_ref()
+        .filter(|c| !c.trim().is_empty())?
+        .clone();
+    Some(Arc::new(MsAuth::new(
+        MsAuthConfig {
+            client_id,
+            tenant: settings.ms_tenant.clone(),
+            authority_base: ep.authority.clone(),
+        },
+        secrets.clone(),
+        http.clone(),
         clock.clone(),
-        Arc::new(FakeCalendar::new(clock.clone())),
-    ))
+    )))
+}
+
+/// A calendar service over `db` that starts on the right source: Microsoft only
+/// when a client ID is set and a refresh token is stored, else the sample
+/// calendar. Starting on the sample calendar and switching later would wipe the
+/// cache (and its `reminded_at` values) on every launch.
+fn new_calendar(
+    db: &Arc<Db>,
+    clock: &Arc<dyn Clock>,
+    settings: &Settings,
+    secrets: &Arc<dyn SecretStore>,
+    http: &reqwest::Client,
+    ep: &MsEndpoints,
+) -> (Arc<CalendarService>, Option<Arc<MsAuth>>) {
+    let has_token = matches!(secrets.get(SecretKey::MsRefreshToken), Ok(Some(_)));
+    let auth = build_auth(settings, secrets, clock, http, ep).filter(|_| has_token);
+    let source: Arc<dyn CalendarSource> = match &auth {
+        Some(a) => Arc::new(GraphCalendar::new(
+            a.clone(),
+            http.clone(),
+            ep.graph.clone(),
+        )),
+        None => Arc::new(FakeCalendar::new(clock.clone())),
+    };
+    (
+        Arc::new(CalendarService::new(db.clone(), clock.clone(), source)),
+        auth,
+    )
 }
 
 impl AppState {
@@ -54,7 +128,15 @@ impl AppState {
             Err(AppError::DbKeyMissing) => (None, Settings::default()),
             Err(e) => return Err(e),
         };
-        let calendar = db.as_ref().map(|d| new_calendar(d, &clock));
+        let http = new_http();
+        let endpoints = MsEndpoints::default();
+        let (calendar, auth) = match db.as_ref() {
+            Some(d) => {
+                let (c, a) = new_calendar(d, &clock, &settings, &secrets, &http, &endpoints);
+                (Some(c), a)
+            }
+            None => (None, None),
+        };
         Ok(AppState {
             db: RwLock::new(db),
             db_path: Some(db_path),
@@ -62,6 +144,9 @@ impl AppState {
             clock,
             settings: RwLock::new(settings),
             calendar: RwLock::new(calendar),
+            http,
+            endpoints,
+            ms_auth: RwLock::new(auth),
         })
     }
 
@@ -70,7 +155,9 @@ impl AppState {
         let db = Db::open_in_memory()?;
         let settings = SettingsRepo(&db).load()?;
         let db = Arc::new(db);
-        let calendar = new_calendar(&db, &clock);
+        let http = new_http();
+        let endpoints = MsEndpoints::default();
+        let (calendar, auth) = new_calendar(&db, &clock, &settings, &secrets, &http, &endpoints);
         Ok(AppState {
             db: RwLock::new(Some(db)),
             db_path: None,
@@ -78,7 +165,17 @@ impl AppState {
             clock,
             settings: RwLock::new(settings),
             calendar: RwLock::new(Some(calendar)),
+            http,
+            endpoints,
+            ms_auth: RwLock::new(auth),
         })
+    }
+
+    /// Points the Microsoft endpoints at a mock server (tests only).
+    #[cfg(test)]
+    fn with_ms_endpoints(mut self, authority: Url, graph: Url) -> Self {
+        self.endpoints = MsEndpoints { authority, graph };
+        self
     }
 
     pub fn is_locked(&self) -> bool {
@@ -127,12 +224,58 @@ impl AppState {
             .as_ref()
             .ok_or_else(|| AppError::InvalidInput("no database file to reset".into()))?;
         let db = Db::reset(path, self.secrets.as_ref())?;
+        // Reset forgets the Microsoft session too, so the sample calendar is right.
+        self.secrets.delete(SecretKey::MsRefreshToken)?;
         let settings = SettingsRepo(&db).load()?;
-        *self.settings.write().map_err(|_| poisoned())? = settings;
         let db = Arc::new(db);
-        *self.calendar.write().map_err(|_| poisoned())? = Some(new_calendar(&db, &self.clock));
+        let (calendar, auth) = new_calendar(
+            &db,
+            &self.clock,
+            &settings,
+            &self.secrets,
+            &self.http,
+            &self.endpoints,
+        );
+        *self.settings.write().map_err(|_| poisoned())? = settings;
+        *self.calendar.write().map_err(|_| poisoned())? = Some(calendar);
+        *self.ms_auth.write().map_err(|_| poisoned())? = auth;
         *self.db.write().map_err(|_| poisoned())? = Some(db);
         Ok(())
+    }
+
+    /// Signs in to Microsoft in the system browser, switches the calendar to
+    /// Graph and refreshes it. Needs a client ID in settings.
+    pub async fn ms_sign_in(&self, opener: &dyn UrlOpener) -> AppResult<MeetingsView> {
+        let settings = self.settings()?;
+        let auth = build_auth(
+            &settings,
+            &self.secrets,
+            &self.clock,
+            &self.http,
+            &self.endpoints,
+        )
+        .ok_or_else(|| AppError::InvalidInput("Set a Microsoft client ID first".into()))?;
+        let calendar = self.calendar()?;
+        auth.sign_in(opener).await?;
+        calendar.set_source(Arc::new(GraphCalendar::new(
+            auth.clone(),
+            self.http.clone(),
+            self.endpoints.graph.clone(),
+        )))?;
+        *self.ms_auth.write().map_err(|_| poisoned())? = Some(auth);
+        Ok(calendar.refresh().await)
+    }
+
+    /// Forgets the Microsoft session and goes back to the sample calendar,
+    /// clearing the cached Microsoft meetings.
+    pub fn ms_sign_out(&self) -> AppResult<MeetingsView> {
+        let calendar = self.calendar()?;
+        self.secrets.delete(SecretKey::MsRefreshToken)?;
+        if let Some(auth) = self.ms_auth.write().map_err(|_| poisoned())?.take() {
+            auth.sign_out()?;
+        }
+        calendar.set_source(Arc::new(FakeCalendar::new(self.clock.clone())))?;
+        calendar.view()
     }
 
     pub fn startup_state(&self) -> StartupState {
@@ -177,5 +320,201 @@ mod tests {
         assert!(!state.startup_state().locked);
         assert!(state.calendar().is_ok());
         assert_eq!(state.settings().unwrap(), Settings::default());
+    }
+
+    use crate::calendar::{CalendarSource, MeetingsView, SourceKind};
+    use crate::clock::FixedClock;
+    use crate::db::MeetingsRepo;
+    use chrono::{Local, TimeZone, Utc};
+    use std::sync::Mutex;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const TOKEN: &str = include_str!("../tests/fixtures/auth/token.json");
+    const PAGE2: &str = include_str!("../tests/fixtures/graph/calendarview_page2.json");
+    const ME: &str = include_str!("../tests/fixtures/graph/me.json");
+
+    fn noon_clock() -> Arc<FixedClock> {
+        let noon = Local.with_ymd_and_hms(2026, 12, 7, 12, 0, 0).unwrap();
+        Arc::new(FixedClock::new(noon.with_timezone(&Utc)))
+    }
+
+    /// Saves settings (and optionally a refresh token) the way a previous run would.
+    fn prepare(
+        path: &std::path::Path,
+        secrets: &Arc<dyn SecretStore>,
+        client: Option<&str>,
+        token: bool,
+    ) {
+        let db = Db::open(path, secrets.as_ref()).unwrap();
+        let s = Settings {
+            ms_client_id: client.map(Into::into),
+            ..Settings::default()
+        };
+        SettingsRepo(&db).save(&s).unwrap();
+        if token {
+            secrets
+                .set(SecretKey::MsRefreshToken, "fake-refresh-token-1")
+                .unwrap();
+        }
+    }
+
+    fn open_kind(path: &std::path::Path, secrets: &Arc<dyn SecretStore>) -> (AppState, SourceKind) {
+        let st = AppState::open(path.to_path_buf(), secrets.clone(), noon_clock()).unwrap();
+        let kind = st.calendar().unwrap().view().unwrap().source;
+        (st, kind)
+    }
+
+    #[test]
+    fn startup_source_requires_client_id_and_refresh_token() {
+        for (client, token, want) in [
+            (None, false, SourceKind::Sample),
+            (
+                Some("00000000-0000-0000-0000-000000000000"),
+                false,
+                SourceKind::Sample,
+            ),
+            (None, true, SourceKind::Sample),
+            (
+                Some("00000000-0000-0000-0000-000000000000"),
+                true,
+                SourceKind::Microsoft,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("app.db");
+            let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+            prepare(&path, &secrets, client, token);
+            assert_eq!(open_kind(&path, &secrets).1, want, "{client:?} {token}");
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_on_microsoft_keeps_cached_meetings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        prepare(
+            &path,
+            &secrets,
+            Some("00000000-0000-0000-0000-000000000000"),
+            true,
+        );
+        {
+            let (st, _) = open_kind(&path, &secrets);
+            let clock = noon_clock();
+            let events = crate::calendar::fake::FakeCalendar::new(clock.clone())
+                .list_events(st.calendar().unwrap().window())
+                .await
+                .unwrap();
+            assert!(!events.is_empty());
+            MeetingsRepo(&st.db().unwrap())
+                .replace_range(
+                    SourceKind::Microsoft,
+                    st.calendar().unwrap().window(),
+                    &events,
+                    clock.now(),
+                )
+                .unwrap();
+        }
+        let (st, kind) = open_kind(&path, &secrets);
+        assert_eq!(kind, SourceKind::Microsoft);
+        assert!(!st.calendar().unwrap().view().unwrap().meetings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sign_in_without_client_id_is_invalid_input() {
+        let st = AppState::in_memory(Arc::new(MemorySecretStore::default()), noon_clock()).unwrap();
+        let err = st.ms_sign_in(&NoopOpener).await.unwrap_err();
+        assert_eq!(
+            err,
+            AppError::InvalidInput("Set a Microsoft client ID first".into())
+        );
+    }
+
+    struct NoopOpener;
+    impl UrlOpener for NoopOpener {
+        fn open(&self, _: &str) -> AppResult<()> {
+            Ok(())
+        }
+        fn scheme_registered(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    /// Plays the browser: follows the authorize URL's redirect with a code.
+    struct BrowserOpener(Mutex<Vec<String>>);
+    impl UrlOpener for BrowserOpener {
+        fn open(&self, url: &str) -> AppResult<()> {
+            self.0.lock().unwrap().push(url.to_string());
+            let u = Url::parse(url).unwrap();
+            let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
+            let redirect = q["redirect_uri"].replace("localhost", "127.0.0.1");
+            let target = format!("{redirect}/?code=fake-code-1&state={}", q["state"]);
+            tokio::spawn(async move {
+                let _ = reqwest::get(target).await;
+            });
+            Ok(())
+        }
+        fn scheme_registered(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn sign_in_switches_to_graph_and_sign_out_returns_to_sample() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/organizations/oauth2/v2.0/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(TOKEN, "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/calendarView"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(PAGE2, "application/json"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(ME, "application/json"))
+            .mount(&server)
+            .await;
+        let secrets = Arc::new(MemorySecretStore::default());
+        let st = AppState::in_memory(secrets.clone(), noon_clock())
+            .unwrap()
+            .with_ms_endpoints(
+                Url::parse(&server.uri()).unwrap(),
+                Url::parse(&format!("{}/v1.0", server.uri())).unwrap(),
+            );
+        st.save_settings(Settings {
+            ms_client_id: Some("00000000-0000-0000-0000-000000000000".into()),
+            ..Settings::default()
+        })
+        .unwrap();
+
+        let opener = BrowserOpener(Mutex::default());
+        let view: MeetingsView = st.ms_sign_in(&opener).await.unwrap();
+        let opened = opener.0.lock().unwrap().clone();
+        assert!(
+            opened[0].starts_with("http://127.0.0.1:")
+                && opened[0].contains("/organizations/oauth2/v2.0/authorize")
+        );
+        assert_eq!(view.source, SourceKind::Microsoft);
+        assert!(view.refresh_error.is_none(), "{:?}", view.refresh_error);
+        assert_eq!(view.meetings.len(), 1);
+        assert_eq!(view.user_first_name.as_deref(), Some("Dana"));
+        assert_eq!(
+            secrets.get(SecretKey::MsRefreshToken).unwrap().as_deref(),
+            Some("fake-refresh-token-1")
+        );
+
+        let view = st.ms_sign_out().unwrap();
+        assert_eq!(view.source, SourceKind::Sample);
+        assert_eq!(secrets.get(SecretKey::MsRefreshToken).unwrap(), None);
+        let ms = MeetingsRepo(&st.db().unwrap())
+            .list(SourceKind::Microsoft, st.calendar().unwrap().window())
+            .unwrap();
+        assert!(ms.is_empty());
     }
 }

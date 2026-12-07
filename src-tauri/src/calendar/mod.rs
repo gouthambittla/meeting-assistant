@@ -1,4 +1,5 @@
 pub mod fake;
+pub mod graph;
 pub mod model;
 pub mod service;
 

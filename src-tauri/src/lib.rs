@@ -1,8 +1,10 @@
+pub mod auth;
 pub mod calendar;
 pub mod clock;
 pub mod commands;
 pub mod db;
 pub mod error;
+pub mod join;
 pub mod secrets;
 pub mod state;
 
@@ -22,6 +24,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::settings::save_settings,
             commands::calendar::list_meetings,
             commands::calendar::refresh_calendar,
+            commands::auth::ms_sign_in,
+            commands::auth::ms_sign_out,
         ])
         .events(collect_events![
             commands::settings::SettingsChanged,

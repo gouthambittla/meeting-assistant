@@ -33,12 +33,18 @@ rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl
 rusqlite_migration = "2.9.0"
 rand = "0.10.4"
 hex = "0.4.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }
+url = "2.5.9"
+sha2 = "0.11.3"
+base64 = "0.23.1"
+opener = "0.9.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [dev-dependencies]
 specta-typescript = "=0.0.9"
 tempfile = "3.27.0"
+wiremock = "0.6.5"
 
 [profile.release]
 codegen-units = 1
