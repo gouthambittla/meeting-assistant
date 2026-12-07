@@ -1,2 +1,10 @@
 .claude/settings.local.json
 .superpowers/
+node_modules/
+dist/
+target/
+*.db
+*.db-*
+.env*
+*.log
+src-tauri/gen/

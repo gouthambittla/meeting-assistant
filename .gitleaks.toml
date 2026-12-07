@@ -1,0 +1,10 @@
+title = "Meeting Assistant gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake API key used only in test fixtures"
+paths = ['''src-tauri/tests/fixtures/''']
+regexTarget = "match"
+regexes = ['''sk-ant-test-0000''']
