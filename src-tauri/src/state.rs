@@ -653,7 +653,10 @@ mod tests {
             st.join_meeting(&m.meeting.id).unwrap(),
             crate::join::JoinedVia::Browser
         );
-        assert_eq!(rec.0.lock().unwrap().len(), 1);
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            [m.meeting.join_url.clone().unwrap()]
+        );
     }
 
     #[test]

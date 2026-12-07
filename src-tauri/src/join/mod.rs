@@ -17,7 +17,17 @@ const TEAMS_HOST: &str = "teams.microsoft.com";
 /// for anything else (other schemes, other hosts, unparsable input).
 pub fn teams_app_url(join_url: &str) -> Option<String> {
     let url = Url::parse(join_url).ok()?;
-    if url.scheme() != "https" || !url.host_str()?.eq_ignore_ascii_case(TEAMS_HOST) {
+    if url.scheme() != "https"
+        || !url.host_str()?.eq_ignore_ascii_case(TEAMS_HOST)
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    // Every Teams join link lives under /l/. Anything else (notably `//host/..`,
+    // which would become the authority of the msteams: URL) is not converted.
+    if !url.path().starts_with("/l/") {
         return None;
     }
     let mut out = format!("msteams:{}", url.path());
@@ -44,10 +54,11 @@ pub fn join(opener: &dyn UrlOpener, join_url: &str) -> AppResult<JoinedVia> {
     if url.scheme() != "https" {
         return Err(cannot_open());
     }
+    // A failed `msteams:` open (e.g. a stale registration) falls through to the browser.
     if let Some(app_url) = teams_app_url(join_url)
         && opener.scheme_registered("msteams")
+        && opener.open(&app_url).is_ok()
     {
-        opener.open(&app_url)?;
         return Ok(JoinedVia::TeamsApp);
     }
     opener.open(url.as_str())?;
@@ -69,7 +80,7 @@ pub type WindowsUrlOpener = SystemOpener;
 impl UrlOpener for SystemOpener {
     fn open(&self, url: &str) -> AppResult<()> {
         // The URL is not echoed: sign-in URLs carry a PKCE challenge and state.
-        opener::open(url).map_err(|_| AppError::Io("Could not open the system browser".into()))
+        opener::open(url).map_err(|_| AppError::Io("Could not open the link".into()))
     }
 
     #[cfg(windows)]
@@ -103,15 +114,18 @@ mod tests {
     const MEETUP: &str =
         "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%7d";
 
-    /// Records opened URLs; `app` says whether `msteams:` is registered.
+    /// Records opened URLs; `app` says whether `msteams:` is registered and
+    /// `fail_app` makes opening an `msteams:` URL fail (after recording it).
     struct Recorder {
         app: bool,
+        fail_app: bool,
         opened: Mutex<Vec<String>>,
     }
     impl Recorder {
         fn new(app: bool) -> Self {
             Self {
                 app,
+                fail_app: false,
                 opened: Mutex::default(),
             }
         }
@@ -122,6 +136,9 @@ mod tests {
     impl UrlOpener for Recorder {
         fn open(&self, url: &str) -> AppResult<()> {
             self.opened.lock().unwrap().push(url.to_string());
+            if self.fail_app && url.starts_with("msteams:") {
+                return Err(AppError::Io("Could not open the link".into()));
+            }
             Ok(())
         }
         fn scheme_registered(&self, scheme: &str) -> bool {
@@ -158,6 +175,14 @@ mod tests {
             "https://user@evil.example.com/teams.microsoft.com/l/a",
             "msteams:/l/meetup-join/a/0",
             "not a url",
+            "https://teams.microsoft.com//evil.example/x",
+            "https://teams.microsoft.com/foo",
+            "https://teams.microsoft.com/",
+            "https://teams.microsoft.com@evil.example/",
+            "https://teams.microsoft.com:pw@teams.microsoft.com/l/a",
+            "https://teams.microsoft.com:8443/l/meetup-join/a/0",
+            "https://teams.m\u{0131}crosoft.com/l/meetup-join/a/0",
+            "https://t\u{0435}ams.microsoft.com/l/meetup-join/a/0",
         ] {
             assert_eq!(teams_app_url(u), None, "{u}");
         }
@@ -171,6 +196,19 @@ mod tests {
             o.opened(),
             ["msteams:/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%7d"]
         );
+    }
+
+    #[test]
+    fn join_falls_back_to_browser_when_app_open_fails() {
+        let o = Recorder {
+            fail_app: true,
+            ..Recorder::new(true)
+        };
+        assert_eq!(join(&o, MEETUP).unwrap(), JoinedVia::Browser);
+        let opened = o.opened();
+        assert_eq!(opened.len(), 2);
+        assert!(opened[0].starts_with("msteams:"));
+        assert_eq!(opened[1], MEETUP);
     }
 
     #[test]
