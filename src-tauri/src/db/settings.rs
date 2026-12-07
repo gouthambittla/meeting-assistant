@@ -80,16 +80,30 @@ impl SettingsRepo<'_> {
             let mut st = c.prepare("SELECT key, value FROM settings")?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
         })?;
-        // Start from defaults serialized as a JSON object, then overlay stored fields.
+        // Start from defaults serialized as a JSON object, then overlay stored
+        // fields one at a time. A stored value that no longer parses or
+        // validates keeps its default instead of failing the whole load.
         let mut obj = match serde_json::to_value(Settings::default())
             .map_err(|e| AppError::Db(e.to_string()))?
         {
             Value::Object(m) => m,
             _ => unreachable!("Settings serializes to an object"),
         };
+        let valid = |o: &serde_json::Map<String, Value>| {
+            serde_json::from_value::<Settings>(Value::Object(o.clone()))
+                .is_ok_and(|s| s.validate().is_ok())
+        };
         for (k, v) in rows {
-            if let Ok(val) = serde_json::from_str::<Value>(&v) {
-                obj.insert(k, val);
+            if !obj.contains_key(&k) {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(&v) else {
+                continue;
+            };
+            if let Some(old) = obj.insert(k.clone(), val)
+                && !valid(&obj)
+            {
+                obj.insert(k, old);
             }
         }
         serde_json::from_value(Value::Object(obj)).map_err(|e| AppError::Db(e.to_string()))
@@ -149,6 +163,35 @@ mod tests {
         };
         repo.save(&cleared).unwrap();
         assert_eq!(repo.load().unwrap(), cleared);
+    }
+
+    #[test]
+    fn invalid_stored_values_fall_back_per_field() {
+        let db = db();
+        let rows = [
+            ("reminderMinutes", "\"ten\""),   // wrong JSON type
+            ("theme", "\"purple\""),          // unknown variant
+            ("msTenant", "\"\""),             // fails validation
+            ("msClientId", "\"not-a-guid\""), // fails validation
+            ("claudeModel", "\"claude-kept\""),
+            ("startWithWindows", "true"),
+            ("staleKey", "42"), // no longer a setting
+        ];
+        db.with_conn(|c| {
+            for (k, v) in rows {
+                c.execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", (k, v))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            SettingsRepo(&db).load().unwrap(),
+            Settings {
+                claude_model: "claude-kept".into(),
+                start_with_windows: true,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]

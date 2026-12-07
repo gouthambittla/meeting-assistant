@@ -5,6 +5,7 @@ export type {
   AppErrorKind,
   CachedMeeting,
   JoinedVia,
+  LockReason,
   MeetingsView,
   Result,
   Settings,

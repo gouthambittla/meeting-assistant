@@ -13,15 +13,38 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use url::Url;
 
-/// Whether the app started without access to its database.
+/// Why the app started without access to its database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum LockReason {
+    /// The database file exists but its key is gone from Credential Manager.
+    KeyMissing,
+    /// The stored key does not open the file, or the file is damaged.
+    CannotUnlock,
+    /// Credential Manager could not be read; a restart may fix it.
+    KeyUnavailable,
+}
+
+impl LockReason {
+    fn from_open_error(e: &AppError) -> Self {
+        match e {
+            AppError::DbKeyMissing => LockReason::KeyMissing,
+            AppError::Secret(_) => LockReason::KeyUnavailable,
+            _ => LockReason::CannotUnlock,
+        }
+    }
+}
+
+/// Whether the app started without access to its database, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StartupState {
     pub locked: bool,
+    pub reason: Option<LockReason>,
 }
 
 /// Shared application state. `db` is `None` while the app is locked (the
-/// database key is missing); only `reset_local_data` can unlock it.
+/// database could not be opened); only `reset_local_data` can unlock it.
 pub struct AppState {
     db: RwLock<Option<Arc<Db>>>,
     db_path: Option<PathBuf>,
@@ -39,6 +62,8 @@ pub struct AppState {
     opener: Arc<dyn UrlOpener>,
     /// A meeting the user asked to open before the web view was listening.
     pending_open: Mutex<Option<String>>,
+    /// Why the database could not be opened at startup; cleared by `reset`.
+    lock_reason: RwLock<Option<LockReason>>,
 }
 
 /// Microsoft endpoints; injectable so tests can point them at a mock server.
@@ -140,19 +165,23 @@ fn new_calendar(
 }
 
 impl AppState {
-    /// Opens the database at `db_path`; a missing key starts the app locked.
+    /// Opens the database at `db_path`. Never fails: if the database cannot
+    /// be opened (missing or wrong key, damaged file, unreadable Credential
+    /// Manager) the app starts locked with a reason, so the UI can offer a reset.
     pub fn open(
         db_path: PathBuf,
         secrets: Arc<dyn SecretStore>,
         clock: Arc<dyn Clock>,
-    ) -> AppResult<AppState> {
-        let (db, settings) = match Db::open(&db_path, secrets.as_ref()) {
-            Ok(db) => {
-                let settings = SettingsRepo(&db).load()?;
-                (Some(Arc::new(db)), settings)
+    ) -> AppState {
+        let opened = Db::open(&db_path, secrets.as_ref())
+            .and_then(|db| SettingsRepo(&db).load().map(|s| (db, s)));
+        let (db, settings, lock_reason) = match opened {
+            Ok((db, settings)) => (Some(Arc::new(db)), settings, None),
+            Err(e) => {
+                let reason = LockReason::from_open_error(&e);
+                eprintln!("local data locked at startup: {reason:?}");
+                (None, Settings::default(), Some(reason))
             }
-            Err(AppError::DbKeyMissing) => (None, Settings::default()),
-            Err(e) => return Err(e),
         };
         let http = new_http();
         let endpoints = MsEndpoints::default();
@@ -165,7 +194,7 @@ impl AppState {
         };
         let claude_model = Arc::new(RwLock::new(settings.claude_model.clone()));
         let ai = new_ai(&secrets, &http, &claude_model);
-        Ok(AppState {
+        AppState {
             db: RwLock::new(db),
             db_path: Some(db_path),
             secrets,
@@ -179,7 +208,8 @@ impl AppState {
             claude_model,
             opener: Arc::new(SystemOpener),
             pending_open: Mutex::new(None),
-        })
+            lock_reason: RwLock::new(lock_reason),
+        }
     }
 
     /// State over an in-memory database, for tests.
@@ -206,6 +236,7 @@ impl AppState {
             claude_model,
             opener: Arc::new(SystemOpener),
             pending_open: Mutex::new(None),
+            lock_reason: RwLock::new(None),
         })
     }
 
@@ -333,6 +364,7 @@ impl AppState {
         *self.calendar.write().map_err(|_| poisoned())? = Some(calendar);
         *self.ms_auth.write().map_err(|_| poisoned())? = auth;
         *self.db.write().map_err(|_| poisoned())? = Some(db);
+        *self.lock_reason.write().map_err(|_| poisoned())? = None;
         Ok(())
     }
 
@@ -374,9 +406,17 @@ impl AppState {
     }
 
     pub fn startup_state(&self) -> StartupState {
-        StartupState {
-            locked: self.is_locked(),
-        }
+        let locked = self.is_locked();
+        // A locked state without a recorded reason (e.g. a poisoned lock)
+        // is reported as "cannot unlock".
+        let reason = locked.then(|| {
+            self.lock_reason
+                .read()
+                .ok()
+                .and_then(|r| *r)
+                .unwrap_or(LockReason::CannotUnlock)
+        });
+        StartupState { locked, reason }
     }
 }
 
@@ -405,7 +445,7 @@ mod tests {
         drop(Db::open(&path, secrets.as_ref()).unwrap());
         secrets.delete(SecretKey::DbKey).unwrap();
 
-        let state = AppState::open(path, secrets, Arc::new(SystemClock)).unwrap();
+        let state = AppState::open(path, secrets, Arc::new(SystemClock));
         assert!(state.startup_state().locked);
         assert_eq!(state.settings().unwrap_err(), AppError::DbKeyMissing);
 
@@ -415,6 +455,83 @@ mod tests {
         assert!(!state.startup_state().locked);
         assert!(state.calendar().is_ok());
         assert_eq!(state.settings().unwrap(), Settings::default());
+    }
+
+    fn locked(reason: LockReason) -> StartupState {
+        StartupState {
+            locked: true,
+            reason: Some(reason),
+        }
+    }
+
+    #[test]
+    fn missing_key_reports_key_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        drop(Db::open(&path, secrets.as_ref()).unwrap());
+        secrets.delete(SecretKey::DbKey).unwrap();
+        let state = AppState::open(path, secrets, Arc::new(SystemClock));
+        assert_eq!(state.startup_state(), locked(LockReason::KeyMissing));
+    }
+
+    #[test]
+    fn wrong_key_starts_locked_and_reset_unlocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        drop(Db::open(&path, secrets.as_ref()).unwrap());
+        secrets.set(SecretKey::DbKey, &"ab".repeat(32)).unwrap();
+
+        let state = AppState::open(path, secrets, Arc::new(SystemClock));
+        assert_eq!(state.startup_state(), locked(LockReason::CannotUnlock));
+        assert_eq!(state.calendar().err(), Some(AppError::DbKeyMissing));
+
+        state.reset().unwrap();
+        assert_eq!(
+            state.startup_state(),
+            StartupState {
+                locked: false,
+                reason: None
+            }
+        );
+        assert_eq!(state.settings().unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn corrupt_file_starts_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        secrets.set(SecretKey::DbKey, &"00".repeat(32)).unwrap();
+        std::fs::write(
+            &path,
+            b"this is not a database, just junk bytes".repeat(200),
+        )
+        .unwrap();
+        let state = AppState::open(path, secrets, Arc::new(SystemClock));
+        assert_eq!(state.startup_state(), locked(LockReason::CannotUnlock));
+    }
+
+    struct UnreadableStore;
+    impl SecretStore for UnreadableStore {
+        fn get(&self, _: SecretKey) -> AppResult<Option<String>> {
+            Err(AppError::Secret("credential store unavailable".into()))
+        }
+        fn set(&self, _: SecretKey, _: &str) -> AppResult<()> {
+            Err(AppError::Secret("credential store unavailable".into()))
+        }
+        fn delete(&self, _: SecretKey) -> AppResult<()> {
+            Err(AppError::Secret("credential store unavailable".into()))
+        }
+    }
+
+    #[test]
+    fn unreadable_credential_store_starts_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let state = AppState::open(path, Arc::new(UnreadableStore), Arc::new(SystemClock));
+        assert_eq!(state.startup_state(), locked(LockReason::KeyUnavailable));
     }
 
     use crate::calendar::{CalendarSource, MeetingsView, SourceKind};
@@ -455,7 +572,7 @@ mod tests {
     }
 
     fn open_kind(path: &std::path::Path, secrets: &Arc<dyn SecretStore>) -> (AppState, SourceKind) {
-        let st = AppState::open(path.to_path_buf(), secrets.clone(), noon_clock()).unwrap();
+        let st = AppState::open(path.to_path_buf(), secrets.clone(), noon_clock());
         let kind = st.calendar().unwrap().view().unwrap().source;
         (st, kind)
     }
@@ -692,7 +809,7 @@ mod tests {
         let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
         drop(Db::open(&path, secrets.as_ref()).unwrap());
         secrets.delete(SecretKey::DbKey).unwrap();
-        let st = AppState::open(path, secrets, noon_clock()).unwrap();
+        let st = AppState::open(path, secrets, noon_clock());
         assert_eq!(st.join_meeting("x").unwrap_err(), AppError::DbKeyMissing);
     }
 
@@ -725,12 +842,12 @@ mod tests {
             };
             SettingsRepo(&db).save(&s).unwrap();
         }
-        let st = AppState::open(path.clone(), secrets.clone(), noon_clock()).unwrap();
+        let st = AppState::open(path.clone(), secrets.clone(), noon_clock());
         assert_eq!(model_of(&st), "claude-stored");
         drop(st);
 
         secrets.delete(SecretKey::DbKey).unwrap();
-        let st = AppState::open(path, secrets, noon_clock()).unwrap();
+        let st = AppState::open(path, secrets, noon_clock());
         assert!(st.is_locked());
         *st.claude_model.write().unwrap() = "stale".into();
         st.reset().unwrap();

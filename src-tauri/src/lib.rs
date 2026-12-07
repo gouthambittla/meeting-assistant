@@ -133,11 +133,13 @@ pub fn run() {
             builder.mount_events(app);
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            // Never fails: an unopenable database starts the app locked, and
+            // the UI offers a reset instead of the process exiting.
             let state = Arc::new(state::AppState::open(
                 dir.join("app.db"),
                 Arc::new(secrets::KeyringStore::new(KEYRING_SERVICE)),
                 Arc::new(clock::SystemClock),
-            )?);
+            ));
             app.manage(state.clone());
             let notifier = build_notifier(app.handle().clone());
             app.manage(notifier.clone());

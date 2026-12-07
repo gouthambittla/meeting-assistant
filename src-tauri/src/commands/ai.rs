@@ -102,7 +102,7 @@ mod tests {
         let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
         drop(Db::open(&path, secrets.as_ref()).unwrap());
         secrets.delete(SecretKey::DbKey).unwrap();
-        let st = AppState::open(path, secrets.clone(), Arc::new(SystemClock)).unwrap();
+        let st = AppState::open(path, secrets.clone(), Arc::new(SystemClock));
         assert!(st.is_locked());
 
         set_api_key_impl(&st, "sk-ant-test-0000").unwrap();

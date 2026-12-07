@@ -178,6 +178,22 @@ allDayDate: string | null; organizer: string | null; attendeesCount: number; joi
  */
 export type JoinedVia = "teamsApp" | "browser"
 /**
+ * Why the app started without access to its database.
+ */
+export type LockReason = 
+/**
+ * The database file exists but its key is gone from Credential Manager.
+ */
+"keyMissing" | 
+/**
+ * The stored key does not open the file, or the file is damaged.
+ */
+"cannotUnlock" | 
+/**
+ * Credential Manager could not be read; a restart may fix it.
+ */
+"keyUnavailable"
+/**
  * Emitted after every calendar refresh, with the resulting view.
  */
 export type MeetingsUpdated = MeetingsView
@@ -198,9 +214,9 @@ export type Settings = { reminderMinutes: number; startWithWindows: boolean; the
 export type SettingsChanged = Settings
 export type SourceKind = "sample" | "microsoft"
 /**
- * Whether the app started without access to its database.
+ * Whether the app started without access to its database, and why.
  */
-export type StartupState = { locked: boolean }
+export type StartupState = { locked: boolean; reason: LockReason | null }
 export type ThemePref = "system" | "dark" | "light"
 
 /** tauri-specta globals **/

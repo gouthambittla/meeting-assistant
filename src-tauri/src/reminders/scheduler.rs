@@ -328,7 +328,7 @@ mod tests {
         drop(crate::db::Db::open(&path, secrets.as_ref()).unwrap());
         secrets.delete(SecretKey::DbKey).unwrap();
         let clock = noon_clock();
-        let state = Arc::new(AppState::open(path, secrets, clock).unwrap());
+        let state = Arc::new(AppState::open(path, secrets, clock));
         assert!(state.is_locked());
 
         let notifier = Arc::new(RecordingNotifier::default());

@@ -1,18 +1,18 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter } from "react-router";
-import { commands } from "../lib/ipc";
+import { commands, type StartupState } from "../lib/ipc";
 import { DataLocked } from "../pages/DataLocked";
 import { AppRoutes } from "./routes";
 
 export default function App() {
-  const [locked, setLocked] = useState<boolean | null>(null);
+  const [startup, setStartup] = useState<StartupState | null>(null);
 
   useEffect(() => {
-    void commands.getStartupState().then((s) => setLocked(s.locked));
+    void commands.getStartupState().then(setStartup);
   }, []);
 
-  if (locked === null) return null;
-  if (locked) return <DataLocked />;
+  if (startup === null) return null;
+  if (startup.locked) return <DataLocked reason={startup.reason} />;
   return (
     <BrowserRouter>
       <AppRoutes />

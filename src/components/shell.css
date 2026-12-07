@@ -134,6 +134,9 @@ kbd {
   color: var(--text);
   font-family: var(--font-sans);
 }
+.locked-reason {
+  color: var(--muted);
+}
 .btn-primary {
   padding: 8px 14px;
   border: 0;
