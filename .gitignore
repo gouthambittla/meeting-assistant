@@ -8,3 +8,6 @@ target/
 .env*
 *.log
 src-tauri/gen/
+
+# Local planning docs (kept out of the public repo)
+docs/
