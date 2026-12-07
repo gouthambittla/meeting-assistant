@@ -73,7 +73,7 @@ describe("Sidebar", () => {
 describe("shortcuts", () => {
   it("g then r navigates to reports, g then h home", async () => {
     const user = userEvent.setup();
-    renderAt("/settings");
+    renderAt("/live");
     await user.keyboard("gr");
     expect(await screen.findByText("Reports · coming in week 3")).toBeInTheDocument();
     await user.keyboard("gh");
