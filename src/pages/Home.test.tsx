@@ -10,9 +10,7 @@ import type { MeetingsView } from "../lib/ipc";
 import { Home } from "./Home";
 
 let view: MeetingsView;
-let pending: string | null;
 let joined: string[];
-let taken: number;
 
 function Loc() {
   return <div data-testid="loc">{useLocation().search}</div>;
@@ -31,9 +29,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   view = sampleView({ userFirstName: "Ada" });
-  pending = null;
   joined = [];
-  taken = 0;
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
   mockIpc(
     {
@@ -42,12 +38,6 @@ beforeEach(() => {
       join_meeting: (a: { id: string }) => {
         joined.push(a.id);
         return "teamsApp";
-      },
-      take_pending_open_meeting: () => {
-        taken++;
-        const p = pending;
-        pending = null;
-        return p;
       },
     },
     { shouldMockEvents: true },
@@ -131,35 +121,6 @@ describe("Home", () => {
       await emit("meetings-updated", { ...view, fetchedAt: "2026-12-07T05:31:00Z" });
     });
     expect(window.HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();
-  });
-
-  it("pending open meeting from a cold start opens that row", async () => {
-    pending = "sample-auth";
-    renderHome();
-    await waitFor(() =>
-      expect(row("Auth migration sync")).toHaveAttribute("aria-expanded", "true"),
-    );
-    expect(document.getElementById("meeting-sample-auth")).toHaveAttribute(
-      "data-highlighted",
-      "true",
-    );
-  });
-
-  it("open-meeting event highlights row and clears pending", async () => {
-    renderHome();
-    await screen.findByTestId("next-up");
-    const before = taken;
-    await act(async () => {
-      await emit("open-meeting", { id: "sample-retro" });
-    });
-    await waitFor(() =>
-      expect(document.getElementById("meeting-sample-retro")).toHaveAttribute(
-        "data-highlighted",
-        "true",
-      ),
-    );
-    expect(row("Sprint Retro")).toHaveAttribute("aria-expanded", "true");
-    expect(taken).toBeGreaterThan(before);
   });
 
   it("meetings-updated event re-renders", async () => {

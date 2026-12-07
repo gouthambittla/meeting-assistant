@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { MeetingList } from "../components/MeetingList";
 import { NextUpCard } from "../components/NextUpCard";
-import { commands, events, useMeetings } from "../lib/ipc";
-import { safe } from "../lib/ipc/useMeetings";
+import { useMeetings } from "../lib/ipc";
 import {
   formatTime,
   greeting,
@@ -17,75 +16,36 @@ import "./home.css";
 export function Home({ timeZone = runtimeTimeZone() }: { timeZone?: string }) {
   const { view, error, loading } = useMeetings();
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
   const [now, setNow] = useState(() => new Date());
-  const [highlightedId, setHighlightedId] = useState<string | null>(() =>
-    params.get("meeting"),
-  );
   const expandedId = params.get("meeting");
-  // Id waiting to be scrolled into view; cleared once the row has been scrolled to.
-  const scrollTarget = useRef<string | null>(params.get("meeting"));
+  // A `?meeting=` that arrives by navigation (toast, command bar, a link) is
+  // highlighted; one the user set by clicking a row here is not.
+  const toggled = (location.state as { toggled?: boolean } | null)?.toggled === true;
+  const highlightedId = toggled ? null : expandedId;
+  // The navigation whose highlighted row has been scrolled into view.
+  const scrolledFor = useRef<string | null>(null);
 
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 30_000);
     return () => clearInterval(t);
   }, []);
 
-  const open = useCallback(
-    (id: string) => {
-      scrollTarget.current = id;
-      setHighlightedId(id);
-      setParams({ meeting: id });
-    },
-    [setParams],
-  );
-
-  // A cold start may have been asked to open a meeting before the page existed.
+  // Scroll once per navigation, so a later refresh does not scroll again but
+  // re-opening the same meeting does.
   useEffect(() => {
-    let cancelled = false;
-    void commands
-      .takePendingOpenMeeting()
-      .then((id) => {
-        if (id && !cancelled) open(id);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | null = null;
-    void events.openMeeting
-      .listen((e) => {
-        open(e.payload.id);
-        // Clear the stored id so a later remount does not re-open a stale meeting.
-        void commands.takePendingOpenMeeting().catch(() => {});
-      })
-      .then((u) => {
-        if (cancelled) safe(u);
-        else unlisten = u;
-      });
-    return () => {
-      cancelled = true;
-      if (unlisten) safe(unlisten);
-    };
-  }, [open]);
-
-  useEffect(() => {
-    const id = scrollTarget.current;
-    if (!id || !view) return;
-    const el = document.getElementById(`meeting-${id}`);
+    if (!highlightedId || !view || scrolledFor.current === location.key) return;
+    const el = document.getElementById(`meeting-${highlightedId}`);
     if (!el) return;
-    scrollTarget.current = null;
+    scrolledFor.current = location.key;
     el.scrollIntoView?.({ block: "center" });
-  }, [highlightedId, view]);
+  }, [highlightedId, view, location.key]);
 
   const toggle = useCallback(
     (id: string) => {
-      setHighlightedId(null);
-      if (params.get("meeting") === id) setParams({});
-      else setParams({ meeting: id });
+      const next: Record<string, string> =
+        params.get("meeting") === id ? {} : { meeting: id };
+      setParams(next, { state: { toggled: true } });
     },
     [params, setParams],
   );
