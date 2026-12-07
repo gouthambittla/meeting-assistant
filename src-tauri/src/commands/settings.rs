@@ -6,11 +6,33 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
 use tauri_specta::Event;
 
 /// Emitted after settings were saved.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct SettingsChanged(pub Settings);
+
+/// What to do to make autostart match `want`, given its `current` state.
+pub fn autostart_change(want: bool, current: bool) -> Option<bool> {
+    (want != current).then_some(want)
+}
+
+/// Makes Windows autostart match `Settings.start_with_windows`. A failure is
+/// logged and ignored: the settings are already saved and the toggle is retried
+/// on the next save.
+fn sync_autostart(app: &AppHandle, want: bool) {
+    let launch = app.autolaunch();
+    let current = launch.is_enabled().unwrap_or(!want);
+    let result = match autostart_change(want, current) {
+        Some(true) => launch.enable(),
+        Some(false) => launch.disable(),
+        None => return,
+    };
+    if let Err(e) = result {
+        eprintln!("could not change autostart: {e}");
+    }
+}
 
 pub fn get_settings_impl(state: &AppState) -> AppResult<Settings> {
     state.settings()
@@ -37,6 +59,7 @@ pub fn save_settings(
     let saved = save_settings_impl(&state, settings)?;
     // The reminder lead time may have changed.
     scheduler.rearm();
+    sync_autostart(&app, saved.start_with_windows);
     // A failed emit must not fail a save that already succeeded.
     let _ = SettingsChanged(saved.clone()).emit(&app);
     // Changing the Microsoft app signs out and swaps the calendar source.
@@ -60,6 +83,14 @@ mod tests {
             Arc::new(SystemClock),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn autostart_changes_only_when_needed() {
+        assert_eq!(autostart_change(true, false), Some(true));
+        assert_eq!(autostart_change(false, true), Some(false));
+        assert_eq!(autostart_change(true, true), None);
+        assert_eq!(autostart_change(false, false), None);
     }
 
     #[test]

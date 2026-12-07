@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod args;
 pub mod auth;
 pub mod calendar;
 pub mod clock;
@@ -10,6 +11,7 @@ pub mod notify;
 pub mod reminders;
 pub mod secrets;
 pub mod state;
+pub mod tray;
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -36,10 +38,12 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::ai::clear_api_key,
             commands::ai::test_claude,
             commands::system::send_test_reminder,
+            commands::system::take_pending_open_meeting,
         ])
         .events(collect_events![
             commands::settings::SettingsChanged,
-            commands::calendar::MeetingsUpdated
+            commands::calendar::MeetingsUpdated,
+            commands::system::OpenMeeting
         ])
 }
 
@@ -70,26 +74,19 @@ fn spawn_refresh_loop(app: tauri::AppHandle) {
     });
 }
 
-/// The toast notifier. Toast actions are only partly wired: `Open` shows and
-/// focuses the main window; the `open-meeting` event arrives in Task 10 and
-/// joining in Task 11. Toasts and their buttons need the installed build, which
-/// registers the AppUserModelID (the bundle identifier).
+/// The toast notifier. Toast actions go through `tray::handle_action`. Toasts
+/// and their buttons need the installed build, which registers the
+/// AppUserModelID (the bundle identifier).
 fn build_notifier(app: tauri::AppHandle) -> Arc<dyn notify::Notifier> {
     #[cfg(windows)]
     {
         use notify::ToastAction;
-        let on_action = Arc::new(move |action: ToastAction| match action {
-            ToastAction::Open(_id) => {
-                // Task 10: emit `open-meeting` with the id.
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
-            }
-            ToastAction::Join(_id) => {
-                // Task 10/11: join the meeting; nothing to do yet.
-            }
+        let on_action = Arc::new(move |action: ToastAction| {
+            let launch = match action {
+                ToastAction::Open(id) => args::LaunchAction::OpenMeeting(id),
+                ToastAction::Join(id) => args::LaunchAction::Join(id),
+            };
+            tray::handle_action(&app, launch);
         });
         Arc::new(notify::toast::WindowsToastNotifier::new(
             TOAST_APP_ID,
@@ -112,7 +109,24 @@ fn build_notifier(app: tauri::AppHandle) -> Arc<dyn notify::Notifier> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = specta_builder();
+    let argv: Vec<String> = std::env::args().collect();
+    let hidden = args::launched_hidden(&argv);
     tauri::Builder::default()
+        // Must be registered first. A second launch forwards its arguments here.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            tray::handle_action(app, args::parse_args(&argv));
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![args::AUTOSTART_ARG]),
+        ))
+        .on_window_event(|window, event| {
+            // Closing hides to the tray; "Quit" in the tray menu exits.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
@@ -132,6 +146,16 @@ pub fn run() {
             });
             app.manage(scheduler);
             spawn_refresh_loop(app.handle().clone());
+            tray::setup_tray(app.handle())?;
+            // The window starts hidden (config); autostart keeps it in the tray.
+            if !hidden {
+                tray::show_main_window(app.handle());
+            }
+            // A cold start with `--open-meeting`/`--join` acts on the first launch too.
+            let launch = args::parse_args(&argv);
+            if launch != args::LaunchAction::None {
+                tray::handle_action(app.handle(), launch);
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

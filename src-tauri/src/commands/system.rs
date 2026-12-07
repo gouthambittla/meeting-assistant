@@ -2,8 +2,11 @@ use crate::error::AppResult;
 use crate::notify::{Notifier, ReminderToast};
 use crate::reminders::{rules, scheduler::toast_for};
 use crate::state::AppState;
+use serde::Serialize;
+use specta::Type;
 use std::sync::Arc;
 use tauri::State;
+use tauri_specta::Event;
 
 /// Shows a toast for the next meeting, or a generic one when there is none.
 /// Does not touch `reminded_at`.
@@ -29,6 +32,19 @@ pub fn send_test_reminder(
     notifier: State<'_, Arc<dyn Notifier>>,
 ) -> AppResult<()> {
     send_test_reminder_impl(&state, notifier.inner().as_ref())
+}
+
+/// Emitted when the user asks to open a meeting (toast, second launch).
+#[derive(Debug, Clone, Serialize, Type, Event)]
+pub struct OpenMeeting {
+    pub id: String,
+}
+
+/// The meeting a cold start was asked to open, once. Home calls this on mount.
+#[tauri::command]
+#[specta::specta]
+pub fn take_pending_open_meeting(state: State<'_, Arc<AppState>>) -> Option<String> {
+    state.take_pending_open()
 }
 
 #[cfg(test)]

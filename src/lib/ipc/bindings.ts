@@ -118,6 +118,12 @@ async sendTestReminder() : Promise<Result<null, AppError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * The meeting a cold start was asked to open, once. Home calls this on mount.
+ */
+async takePendingOpenMeeting() : Promise<string | null> {
+    return await TAURI_INVOKE("take_pending_open_meeting");
 }
 }
 
@@ -126,9 +132,11 @@ async sendTestReminder() : Promise<Result<null, AppError>> {
 
 export const events = __makeEvents__<{
 meetingsUpdated: MeetingsUpdated,
+openMeeting: OpenMeeting,
 settingsChanged: SettingsChanged
 }>({
 meetingsUpdated: "meetings-updated",
+openMeeting: "open-meeting",
 settingsChanged: "settings-changed"
 })
 
@@ -166,6 +174,10 @@ export type MeetingsUpdated = MeetingsView
  * What the UI shows: the cached meetings plus the state of the last refresh.
  */
 export type MeetingsView = { source: SourceKind; meetings: CachedMeeting[]; fetchedAt: string | null; userFirstName: string | null; refreshError: AppError | null }
+/**
+ * Emitted when the user asks to open a meeting (toast, second launch).
+ */
+export type OpenMeeting = { id: string }
 export type ProviderHealth = { ok: boolean; model: string; message: string }
 export type ResponseStatus = "none" | "organizer" | "accepted" | "tentativelyAccepted" | "declined" | "notResponded"
 export type Settings = { reminderMinutes: number; startWithWindows: boolean; theme: ThemePref; claudeModel: string; msClientId: string | null; msTenant: string }

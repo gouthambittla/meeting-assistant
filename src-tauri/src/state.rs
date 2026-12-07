@@ -10,7 +10,7 @@ use crate::secrets::{SecretKey, SecretStore};
 use serde::Serialize;
 use specta::Type;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use url::Url;
 
 /// Whether the app started without access to its database.
@@ -37,6 +37,8 @@ pub struct AppState {
     claude_model: Arc<RwLock<String>>,
     /// Opens meeting links; replaceable in tests.
     opener: Arc<dyn UrlOpener>,
+    /// A meeting the user asked to open before the web view was listening.
+    pending_open: Mutex<Option<String>>,
 }
 
 /// Microsoft endpoints; injectable so tests can point them at a mock server.
@@ -176,6 +178,7 @@ impl AppState {
             ai,
             claude_model,
             opener: Arc::new(SystemOpener),
+            pending_open: Mutex::new(None),
         })
     }
 
@@ -202,6 +205,7 @@ impl AppState {
             ai,
             claude_model,
             opener: Arc::new(SystemOpener),
+            pending_open: Mutex::new(None),
         })
     }
 
@@ -217,6 +221,18 @@ impl AppState {
     fn with_opener(mut self, opener: Arc<dyn UrlOpener>) -> Self {
         self.opener = opener;
         self
+    }
+
+    /// Remembers a meeting to open once the web view asks for it.
+    pub fn set_pending_open(&self, id: &str) {
+        if let Ok(mut p) = self.pending_open.lock() {
+            *p = Some(id.to_string());
+        }
+    }
+
+    /// Takes the remembered meeting id, if any (returned once).
+    pub fn take_pending_open(&self) -> Option<String> {
+        self.pending_open.lock().ok()?.take()
     }
 
     /// Opens the Teams link of meeting `id` from the current source's cache.
@@ -616,6 +632,16 @@ mod tests {
             st.join_meeting("nope"),
             Err(AppError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn pending_open_is_returned_once_and_last_wins() {
+        let st = AppState::in_memory(Arc::new(MemorySecretStore::default()), noon_clock()).unwrap();
+        assert_eq!(st.take_pending_open(), None);
+        st.set_pending_open("a");
+        st.set_pending_open("b");
+        assert_eq!(st.take_pending_open(), Some("b".into()));
+        assert_eq!(st.take_pending_open(), None);
     }
 
     #[tokio::test]

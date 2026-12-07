@@ -13,8 +13,12 @@
     "windows": [
       {
         "title": "Meeting Assistant",
-        "width": 800,
-        "height": 600
+        "label": "main",
+        "width": 1100,
+        "height": 740,
+        "minWidth": 960,
+        "minHeight": 640,
+        "visible": false
       }
     ],
     "security": {
@@ -23,7 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
