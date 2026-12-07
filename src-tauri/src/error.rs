@@ -1,8 +1,12 @@
-use serde::{Serialize, Serializer, ser::SerializeStruct};
+use serde::{Serialize, Serializer};
+use specta::{
+    Generics, Type, TypeCollection,
+    datatype::{DataType, reference::Reference},
+};
 
 /// Application-wide error. Serializes as `{ "kind": "<camelCase>", "message": "<text>" }`.
 /// Never put secret values in any message.
-#[derive(Debug, Clone, PartialEq, thiserror::Error, specta::Type)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AppError {
     #[error("{0}")]
     Secret(String),
@@ -24,28 +28,62 @@ pub enum AppError {
     Io(String),
 }
 
+/// Wire kind of an error: the camelCase variant name.
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AppErrorKind {
+    Secret,
+    Db,
+    DbKeyMissing,
+    Calendar,
+    Auth,
+    AuthRequired,
+    InvalidInput,
+    NotFound,
+    Io,
+}
+
+/// Wire shape of `AppError`; this is what specta exports as `AppError`.
+#[derive(Serialize, Type)]
+#[specta(rename = "AppError")]
+struct AppErrorWire {
+    kind: AppErrorKind,
+    message: String,
+}
+
 impl AppError {
-    fn kind(&self) -> &'static str {
+    fn kind(&self) -> AppErrorKind {
         match self {
-            AppError::Secret(_) => "secret",
-            AppError::Db(_) => "db",
-            AppError::DbKeyMissing => "dbKeyMissing",
-            AppError::Calendar(_) => "calendar",
-            AppError::Auth(_) => "auth",
-            AppError::AuthRequired => "authRequired",
-            AppError::InvalidInput(_) => "invalidInput",
-            AppError::NotFound(_) => "notFound",
-            AppError::Io(_) => "io",
+            AppError::Secret(_) => AppErrorKind::Secret,
+            AppError::Db(_) => AppErrorKind::Db,
+            AppError::DbKeyMissing => AppErrorKind::DbKeyMissing,
+            AppError::Calendar(_) => AppErrorKind::Calendar,
+            AppError::Auth(_) => AppErrorKind::Auth,
+            AppError::AuthRequired => AppErrorKind::AuthRequired,
+            AppError::InvalidInput(_) => AppErrorKind::InvalidInput,
+            AppError::NotFound(_) => AppErrorKind::NotFound,
+            AppError::Io(_) => AppErrorKind::Io,
         }
     }
 }
 
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut st = s.serialize_struct("AppError", 2)?;
-        st.serialize_field("kind", self.kind())?;
-        st.serialize_field("message", &self.to_string())?;
-        st.end()
+        AppErrorWire {
+            kind: self.kind(),
+            message: self.to_string(),
+        }
+        .serialize(s)
+    }
+}
+
+// The exported type is the wire shape, not the enum's default shape.
+impl Type for AppError {
+    fn inline(types: &mut TypeCollection, generics: Generics) -> DataType {
+        AppErrorWire::inline(types, generics)
+    }
+    fn reference(types: &mut TypeCollection, generics: &[DataType]) -> Reference {
+        AppErrorWire::reference(types, generics)
     }
 }
 
@@ -56,14 +94,49 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn all() -> Vec<(AppError, &'static str)> {
+        vec![
+            (AppError::Secret("m".into()), "secret"),
+            (AppError::Db("m".into()), "db"),
+            (AppError::DbKeyMissing, "dbKeyMissing"),
+            (AppError::Calendar("m".into()), "calendar"),
+            (AppError::Auth("m".into()), "auth"),
+            (AppError::AuthRequired, "authRequired"),
+            (AppError::InvalidInput("m".into()), "invalidInput"),
+            (AppError::NotFound("m".into()), "notFound"),
+            (AppError::Io("m".into()), "io"),
+        ]
+    }
+
     #[test]
     fn error_serializes_kind_and_message() {
         assert_eq!(
             serde_json::to_value(AppError::InvalidInput("x".into())).unwrap(),
             json!({"kind":"invalidInput","message":"x"})
         );
-        let v = serde_json::to_value(AppError::DbKeyMissing).unwrap();
-        assert_eq!(v["kind"], "dbKeyMissing");
-        assert!(!v["message"].as_str().unwrap().is_empty());
+        for (e, kind) in all() {
+            let v = serde_json::to_value(&e).unwrap();
+            assert_eq!(v["kind"], kind);
+            assert!(!v["message"].as_str().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn exported_type_matches_wire_shape() {
+        let conf = specta_typescript::Typescript::default();
+        let shape = specta_typescript::inline::<AppError>(&conf).unwrap();
+        assert!(shape.contains("kind: AppErrorKind"), "{shape}");
+        assert!(shape.contains("message: string"), "{shape}");
+        assert!(!shape.contains("Secret:"), "{shape}");
+
+        let mut types = specta::TypeCollection::default();
+        types.register::<AppErrorKind>();
+        let kinds = conf.export(&types).unwrap();
+        for (_, kind) in all() {
+            assert!(
+                kinds.contains(&format!("\"{kind}\"")),
+                "missing {kind}: {kinds}"
+            );
+        }
     }
 }
