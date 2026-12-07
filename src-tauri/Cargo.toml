@@ -28,11 +28,16 @@ specta = { version = "=2.0.0-rc.22", features = ["derive", "chrono"] }
 
 async-trait = "0.1"
 tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite_migration = "2.9.0"
+rand = "0.10.4"
+hex = "0.4.3"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [dev-dependencies]
 specta-typescript = "=0.0.9"
+tempfile = "3.27.0"
 
 [profile.release]
 codegen-units = 1
